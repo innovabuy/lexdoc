@@ -12,6 +12,7 @@ const sectionLabels = {
   dossier: 'Dossier',
   societe: 'Societe',
   postulant: 'Postulant',
+  destinataire: 'Destinataire',
 };
 
 export default function MissingFieldsModal({
@@ -20,6 +21,7 @@ export default function MissingFieldsModal({
   onSubmit,
   onClose,
   loading,
+  serverError = null, // DOC-FIX-2 B — message de refus EXACT renvoyé par le serveur
 }) {
   const [values, setValues] = useState(() => {
     const init = {};
@@ -101,6 +103,23 @@ export default function MissingFieldsModal({
                           Date connue : {frDate(f.currentValue)} — précisez l'heure d'audience (heure de Paris).
                         </span>
                       )}
+                      {f.help && (
+                        <span className="mfm-hint" style={{ display: 'block', fontSize: 12, color: '#92400e', marginBottom: 4 }}>{f.help}</span>
+                      )}
+                      {f.type === 'select' ? (
+                        // DOC-FIX-2 B — choix du destinataire (une lettre par partie adverse)
+                        <select
+                          value={values[f.key] || ''}
+                          onChange={e => handleChange(f.key, e.target.value)}
+                          disabled={!!f.locked}
+                          aria-label={f.label}
+                          className="fdp-input mfm-input"
+                          style={attempted && f.required && isEmpty(f) ? { borderColor: '#dc2626', background: '#fef2f2' } : undefined}
+                        >
+                          <option value="">— Choisir —</option>
+                          {(f.options || []).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>
+                      ) : (
                       <input
                         type={f.key === AUDIENCE_KEY ? 'datetime-local' : f.key.includes('date') ? 'date' : f.key.includes('email') ? 'email' : 'text'}
                         value={values[f.key] || ''}
@@ -109,12 +128,19 @@ export default function MissingFieldsModal({
                         className="fdp-input mfm-input"
                         style={attempted && f.required && isEmpty(f) ? { borderColor: '#dc2626', background: '#fef2f2' } : undefined}
                       />
+                      )}
                     </div>
                   ))}
                 </div>
               </div>
             ))}
           </div>
+
+          {serverError && (
+            <div role="alert" style={{ margin: '0 20px 8px', padding: '10px 12px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: 13 }}>
+              {serverError}
+            </div>
+          )}
 
           {attempted && !allRequiredFilled && (
             <div style={{ margin: '0 20px 8px', padding: '10px 12px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: 13 }}>

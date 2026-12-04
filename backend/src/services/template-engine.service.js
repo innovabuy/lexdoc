@@ -19,6 +19,14 @@ const {
   formatAdresse,
 } = require('../utils/legal-format');
 
+/** DOC-FIX-2 B — tri des personnes du dossier : `ordre` croissant, puis date de création, puis id. */
+function sortPersons(persons) {
+  const t = (d) => (d ? new Date(d).getTime() : 0);
+  return [...persons].sort((a, b) => ((a.ordre || 0) - (b.ordre || 0))
+    || (t(a.createdAt) - t(b.createdAt))
+    || String(a.id || '').localeCompare(String(b.id || '')));
+}
+
 /**
  * Collect all available data for template rendering from a folder
  */
@@ -29,7 +37,8 @@ async function collectData(folderId, tenantId) {
       client: true,
       createdBy: { select: { id: true, firstName: true, lastName: true, email: true, role: true } },
       tenant: true,
-      persons: true,
+      // DOC-FIX-2 B — ordre DÉTERMINISTE des personnes : `ordre` puis date de création.
+      persons: { orderBy: [{ ordre: 'asc' }, { createdAt: 'asc' }] },
     },
   });
 
@@ -38,7 +47,8 @@ async function collectData(folderId, tenantId) {
   const client = folder.client || {};
   const tenant = folder.tenant || {};
   const createdBy = folder.createdBy || {};
-  const persons = folder.persons || [];
+  // DOC-FIX-2 B — tri aussi en mémoire (même règle) : la « première » partie ne dépend plus de PostgreSQL.
+  const persons = sortPersons(folder.persons || []);
 
   // Find parties adverses and their lawyers
   const partiesAdverses = persons
@@ -47,7 +57,7 @@ async function collectData(folderId, tenantId) {
       const avocat = persons.find(
         a => a.role === 'AVOCAT_ADVERSE' && a.avocatAdverseId === p.id
       );
-      return formatPartieAdverse(p, avocat);
+      return { id: p.id, ...formatPartieAdverse(p, avocat) }; // DOC-FIX-2 B — id : choix du destinataire
     });
 
   // Co-débiteurs (B2 Phase 3)
@@ -542,6 +552,7 @@ function mergeAdditionalData(data, additionalData) {
 
 module.exports = {
   collectData,
+  sortPersons,
   collectBasicData,
   findMissingFields,
   generateDocument,

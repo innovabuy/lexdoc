@@ -8,7 +8,8 @@ const { NotFoundError, BadRequestError } = require('../utils/errors');
 const { sanitizeFilename } = require('../utils/helpers');
 const storageService = require('../services/storage.service');
 const templateEngine = require('../services/template-engine.service');
-const { pmIdentityMissing } = require('../utils/legal-format');
+const { pmIdentityMissing, buildAdversaireSingulier } = require('../utils/legal-format');
+const { resolveAdversaire, extractChosenId, checkCliente } = require('../services/adversaire-guard');
 const logger = require('../config/logger');
 const { loadTemplateSource } = require('../services/template-source');
 const {
@@ -418,7 +419,9 @@ router.post('/:id/upload-source', upload.single('file'), async (req, res, next) 
  */
 router.post('/generate', async (req, res, next) => {
   try {
-    const { templateId, folderId, categoryId, titre, additionalData } = req.body;
+    const { templateId, folderId, categoryId, titre } = req.body;
+    // DOC-FIX-2 B — le destinataire choisi (body.adversaireId ou champ du formulaire) est retiré de additionalData.
+    const { chosenId, additionalData } = extractChosenId(req.body);
 
     if (!templateId) throw new BadRequestError('templateId is required');
     if (!folderId) throw new BadRequestError('folderId is required');
@@ -432,9 +435,27 @@ router.post('/generate', async (req, res, next) => {
     // Verify folder
     const folder = await prisma.folder.findFirst({
       where: { id: folderId, tenantId: req.tenant.id },
-      include: { client: { select: { id: true, firstName: true, lastName: true, companyName: true } } },
+      include: { client: { select: { id: true, type: true, firstName: true, lastName: true, companyName: true } } },
     });
     if (!folder) throw new NotFoundError('Folder not found');
+
+    // DOC-FIX-2 — « Mise en demeure personne morale » : cliente SOCIÉTÉ uniquement (400 avant tout formulaire).
+    checkCliente(template, folder.client?.type);
+
+    // 2. Collect data
+    const data = await templateEngine.collectData(folderId, req.tenant.id);
+
+    // DOC-FIX-2 B — plusieurs parties adverses : jamais de document incomplet en silence.
+    // Courrier → choix obligatoire du destinataire ; acte → refus explicite (400). Avant le contrôle
+    // d'identité des personnes morales : le refus « plusieurs défendeurs » est le plus informatif.
+    const adv = resolveAdversaire(template, data.parties_adverses, chosenId);
+    if (adv.action === 'choose') {
+      logger.warn('Generation suspendue : choix du destinataire requis', { templateId: template.id, folderId });
+      return successResponse(res, {
+        status: 'missing_fields', fields: [adv.field], requiredMissing: [adv.field.key], templateName: template.name,
+      });
+    }
+    if (adv.action === 'use') data.adversaire = buildAdversaireSingulier(adv.partie ? [adv.partie] : []);
 
     // GO-LIVE-6 — refus si une partie personne morale d'un acte de procédure est
     // incomplète (art. 648 CPC) : forme sociale, siège, n° RCS. Message explicite.
@@ -445,9 +466,6 @@ router.post('/generate', async (req, res, next) => {
         `Identité de personne morale incomplète${ref} — ${legalPartyProblems.join(' ; ')}. Complétez la fiche avant de générer.`
       );
     }
-
-    // 2. Collect data
-    const data = await templateEngine.collectData(folderId, req.tenant.id);
 
     // Merge additional data if provided
     if (additionalData) {
@@ -471,7 +489,7 @@ router.post('/generate', async (req, res, next) => {
         });
         return successResponse(res, {
           status: 'missing_fields',
-          fields: missing,
+          fields: adv.field ? [adv.field, ...missing] : missing, // DOC-FIX-2 B — destinataire rappelé (verrouillé)
           requiredMissing: requiredMissing.map((m) => m.key),
           templateName: template.name,
         });
@@ -487,7 +505,7 @@ router.post('/generate', async (req, res, next) => {
 
     // 6. Store in MinIO
     const clientName = folder.client?.companyName || `${folder.client?.firstName || ''} ${folder.client?.lastName || ''}`.trim();
-    const docName = titre || `${template.name} - ${clientName}`;
+    const docName = titre || `${template.name} - ${clientName}${adv.suffixeTitre || ''}`; // DOC-FIX-2 B — + destinataire
     const filename = sanitizeFilename(`${docName}.docx`);
     const objectKey = `${req.tenant.id}/documents/${Date.now()}-${filename}`;
 

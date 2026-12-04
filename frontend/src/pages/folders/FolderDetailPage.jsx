@@ -397,12 +397,15 @@ export default function FolderDetailPage() {
     }
   };
 
+  // DOC-FIX-2 B — un refus serveur s'affiche avec son TEXTE EXACT (toast long + dans le formulaire s'il est ouvert).
+  const refusMessage = (e) => e.response?.data?.error?.message || 'Erreur de generation';
+
   const startGeneration = async (template, additionalData = null) => {
     setTemplateGenerating(true);
     try {
       const result = await generateFromTemplate(template.id, id, { additionalData });
       if (result.status === 'missing_fields') {
-        setMissingFields({ fields: result.fields, templateName: result.templateName });
+        setMissingFields({ fields: result.fields, templateName: result.templateName, seq: Date.now() });
       } else if (result.status === 'created') {
         success(`Document "${result.document.name}" genere avec succes`);
         setMissingFields(null);
@@ -410,7 +413,7 @@ export default function FolderDetailPage() {
         fetchDocs();
       }
     } catch (e) {
-      showError(e.response?.data?.error?.message || 'Erreur de generation');
+      showError(refusMessage(e), 15000);
     }
     setTemplateGenerating(false);
   };
@@ -434,10 +437,12 @@ export default function FolderDetailPage() {
         showError(
           `Impossible de générer : champ(s) obligatoire(s) manquant(s) — ${manquants.join(', ')}.`
         );
-        setMissingFields({ fields: result.fields, templateName: result.templateName });
+        setMissingFields({ fields: result.fields, templateName: result.templateName, seq: Date.now() });
       }
     } catch (e) {
-      showError(e.response?.data?.error?.message || 'Erreur de generation');
+      const msg = refusMessage(e);
+      showError(msg, 15000);
+      setMissingFields((prev) => (prev ? { ...prev, error: msg } : prev));
     }
     setTemplateGenerating(false);
   };
@@ -660,6 +665,8 @@ export default function FolderDetailPage() {
       {/* Missing Fields Modal */}
       {missingFields && (
         <MissingFieldsModal
+          key={missingFields.seq}
+          serverError={missingFields.error}
           fields={missingFields.fields}
           templateName={missingFields.templateName}
           onSubmit={handleMissingFieldsSubmit}
