@@ -555,6 +555,9 @@ model Document {
 
   // Extranet
   visibleExtranet     Boolean   @default(false)
+  // EXT-1 (point 2) — e-mail de partage regroupé : date du partage, date de l'e-mail (ou de son traitement).
+  extranetSharedAt    DateTime?
+  extranetNotifiedAt  DateTime?
 
   folderId    String
   folder      Folder   @relation(fields: [folderId], references: [id], onDelete: Cascade)
@@ -953,6 +956,18 @@ model ClientAccess {
 
   isActivated       Boolean   @default(false)
   lastLoginAt       DateTime?
+
+  // EXT-1 (D11) — jeton d'activation HACHÉ (sha256) ; `activationToken` (clair) n'est plus écrit.
+  activationTokenHash  String?   @unique
+  // EXT-1 (D4) — « mot de passe oublié » : jeton haché, usage unique, durée courte.
+  resetTokenHash       String?   @unique
+  resetTokenExpiresAt  DateTime?
+  // EXT-1 (D12) — incrémenté à chaque changement de mot de passe : invalide les sessions ouvertes.
+  passwordVersion      Int       @default(0)
+  // EXT-1 (point 5) — résultat du dernier e-mail d'invitation : sent | disabled | failed.
+  invitationEmailStatus String?
+  invitationEmailError  String?
+  invitationEmailAt     DateTime?
 
   accessLogs        ClientAccessLog[]
   pushSubscriptions PushSubscription[]
@@ -1358,6 +1373,7 @@ enum EmailStatus {
   SENT
   FAILED
   BOUNCED
+  DISABLED // EXT-1 — non envoyé : envoi désactivé (configuration Scaleway absente ou non validée)
 }
 
 // ============================================================================

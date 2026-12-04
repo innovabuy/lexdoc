@@ -287,8 +287,12 @@ export default function FolderDetailPage() {
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
       link.href = url;
-      const disposition = response.headers['content-disposition'];
-      const filename = disposition ? disposition.split('filename=')[1]?.replace(/"/g, '') : 'document';
+      // EXT-1 (B) — nom d'origine exact : filename* (RFC 5987, UTF-8) en priorité, sinon le repli ASCII.
+      const disposition = response.headers['content-disposition'] || '';
+      const star = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const plain = disposition.match(/filename="([^"]*)"/i);
+      let filename = 'document';
+      try { filename = star ? decodeURIComponent(star[1]) : (plain ? plain[1] : 'document'); } catch { filename = plain ? plain[1] : 'document'; }
       link.setAttribute('download', filename);
       document.body.appendChild(link);
       link.click();
@@ -1344,6 +1348,10 @@ function TimelineTab({ events, loading, onRefresh }) {
     extranet_invitation: '#06B6D4', extranet_relance: '#06B6D4', extranet_relance_auto: '#06B6D4',
     extranet_consulte: '#06B6D4', extranet_profile_step: '#06B6D4', extranet_profile_submitted: '#06B6D4',
     formulaire_envoye: '#F59E0B',
+    // EXT-1
+    extranet_invitation_echec: '#EF4444', extranet_relance_echec: '#EF4444', extranet_active: '#10B981',
+    extranet_document_partage: '#06B6D4', extranet_document_retire: '#6B7280', extranet_partage_email: '#06B6D4',
+    extranet_document_consulte: '#06B6D4', extranet_document_telecharge: '#06B6D4',
   };
 
   const typeIconSvg = (type) => {
@@ -1372,6 +1380,9 @@ function TimelineTab({ events, loading, onRefresh }) {
       extranet_relance: 'extranet_invitation', extranet_relance_auto: 'extranet_invitation',
       extranet_consulte: 'extranet_invitation', extranet_profile_step: 'extranet_invitation',
       extranet_profile_submitted: 'extranet_invitation',
+      extranet_invitation_echec: 'extranet_invitation', extranet_relance_echec: 'extranet_invitation',
+      extranet_active: 'document_signe', extranet_document_partage: 'extranet_invitation', extranet_document_retire: 'extranet_invitation',
+      extranet_partage_email: 'lrar_envoye', extranet_document_consulte: 'extranet_invitation', extranet_document_telecharge: 'extranet_invitation',
     };
     return icons[type] || icons[aliasMap[type]] || <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9CA3AF" strokeWidth="2"><circle cx="12" cy="12" r="10"/></svg>;
   };

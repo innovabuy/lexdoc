@@ -16,6 +16,16 @@ const ENCRYPTION_ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 16;
 const AUTH_TAG_LENGTH = 16;
 
+function safeMetadata(meta) {
+  const out = {};
+  for (const [k, v] of Object.entries(meta || {})) {
+    if (v === undefined || v === null) continue;
+    const str = String(v);
+    out[k] = /^[\x20-\x7e]*$/.test(str) ? str : encodeURIComponent(str);
+  }
+  return out;
+}
+
 class StorageService {
   constructor() {
     this.bucket = process.env.MINIO_BUCKET || 'lexdoc-dev';
@@ -82,7 +92,9 @@ class StorageService {
         objectKey,
         dataToUpload,
         dataToUpload.length,
-        { ...metadata, encrypted: encrypt.toString() }
+        // EXT-1 (B) — les métadonnées S3 sont des en-têtes HTTP : une valeur non ASCII (nom accentué) faisait échouer
+        // la signature (SignatureDoesNotMatch). Valeurs non ASCII encodées ; le nom d'origine n'y est plus envoyé.
+        safeMetadata({ ...metadata, encrypted: encrypt.toString() })
       );
 
       return {
@@ -198,3 +210,4 @@ class StorageService {
 }
 
 module.exports = new StorageService();
+module.exports.safeMetadata = safeMetadata;

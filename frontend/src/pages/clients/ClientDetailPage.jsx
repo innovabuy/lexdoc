@@ -431,7 +431,9 @@ export default function ClientDetailPage() {
   const handleSendForm = async () => {
     try {
       const result = await sendClientForm(id);
-      toast.success(result.message || 'Formulaire envoyé');
+      // EXT-1 — « non envoyé » affiché comme avertissement, jamais comme un succès.
+      if (result.warning) toast.warning(result.message, 8000);
+      else toast.success(result.message || 'Formulaire envoyé');
     } catch (err) {
       toast.error(err.response?.data?.error?.message || "Erreur lors de l'envoi");
     }
@@ -441,7 +443,10 @@ export default function ClientDetailPage() {
     setInviting(true);
     try {
       const result = await inviteExtranet(id);
-      toast.success(`Invitation envoyée à ${result.email} (${result.foldersCount} dossier${result.foldersCount > 1 ? 's' : ''})`);
+      // EXT-1 — message réel du serveur : « Invitation envoyée… » ou « Accès créé, e-mail non envoyé… ».
+      const dossiers = `(${result.foldersCount} dossier${result.foldersCount > 1 ? 's' : ''})`;
+      if (result.warning) toast.warning(`${result.message} ${dossiers}`, 8000);
+      else toast.success(`${result.message} ${dossiers}`);
       await fetchClient();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || "Erreur lors de l'invitation extranet");

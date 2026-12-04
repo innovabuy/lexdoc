@@ -27,7 +27,15 @@ export const submitProfile = () => authed.post('/extranet/me/profile/submit');
 // Folders & Documents
 export const getFolders = () => authed.get('/extranet/me/folders');
 export const getFolderDocuments = (folderId) => authed.get(`/extranet/me/folders/${folderId}/documents`);
-export const downloadDocument = (docId) => authed.get(`/extranet/me/documents/${docId}/download`);
+// EXT-1 — le fichier est servi (déchiffré) par le serveur : on le reçoit en blob, jamais via un lien MinIO.
+// mode : 'download' (pièce jointe) ou 'view' (aperçu PDF / image).
+export const fetchDocumentFile = (docId, mode = 'download') =>
+  api.get(`/extranet/me/documents/${docId}/${mode === 'view' ? 'view' : 'download'}`, { headers: getAuthHeaders(), responseType: 'blob' });
+
+// EXT-1 — mot de passe
+export const forgotPassword = (email) => api.post('/extranet/forgot-password', { email });
+export const resetPassword = (token, password) => api.post('/extranet/reset-password', { token, password });
+export const changePassword = (currentPassword, newPassword) => authed.post('/extranet/me/change-password', { currentPassword, newPassword });
 
 // Me
 export const getMe = () => authed.get('/extranet/me');

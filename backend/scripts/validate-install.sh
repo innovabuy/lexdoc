@@ -305,7 +305,9 @@ if [ -f "$BACKEND_DIR/.env" ]; then
 
     # Check for optional but recommended variables
     OPTIONAL_ENV_VARS=(
-        "SMTP_HOST"
+        "EMAIL_SMTP_HOST"     # EXT-1 — envoi des e-mails : un relais SMTP (ops/EXTRANET.md)
+        "EMAIL_FROM_ADDRESS"
+        "EMAIL_SENDING_ENABLED"
         "GOOGLE_DRIVE_FOLDER_ID"
         "UNIVERSIGN_API_KEY"
         "SENDINGBOX_API_KEY"

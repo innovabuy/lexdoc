@@ -1,5 +1,6 @@
 import { useState, useEffect, useContext } from 'react';
 import { AuthContext } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -12,6 +13,7 @@ export default function ClientAccess() {
   const [folders, setFolders] = useState([]);
   const [inviteForm, setInviteForm] = useState({ folderId: '', email: '' });
   const [inviting, setInviting] = useState(false);
+  const toast = useToast();
 
   useEffect(() => {
     fetchData();
@@ -59,10 +61,16 @@ export default function ClientAccess() {
         body: JSON.stringify(inviteForm),
       });
 
+      // EXT-1 — résultat réel de l'e-mail affiché au cabinet.
+      const body = await res.json().catch(() => ({}));
       if (res.ok) {
         setShowInviteModal(false);
         setInviteForm({ folderId: '', email: '' });
         fetchData();
+        if (body.warning) toast.warning(body.message, 8000); else toast.success(body.message || 'Invitation envoyée');
+      } else {
+        if (res.status === 502) { setShowInviteModal(false); fetchData(); }
+        toast.error(body?.error?.message || 'L\'invitation n\'a pas pu être créée');
       }
     } catch (error) {
       console.error('Error inviting client:', error);
@@ -73,11 +81,15 @@ export default function ClientAccess() {
 
   const handleResend = async (accessId) => {
     try {
-      await fetch(`${API_URL}/client-access/${accessId}/resend`, {
+      const res = await fetch(`${API_URL}/client-access/${accessId}/resend`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
+      const body = await res.json().catch(() => ({}));
       fetchData();
+      if (res.ok && body.warning) toast.warning(body.message, 8000);
+      else if (res.ok) toast.success(body.message || 'Invitation renvoyée');
+      else toast.error(body?.error?.message || 'L\'invitation n\'a pas pu être renvoyée');
     } catch (error) {
       console.error('Error resending invitation:', error);
     }

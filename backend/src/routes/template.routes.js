@@ -1,4 +1,5 @@
 const express = require('express');
+const { buildObjectKey, contentDisposition } = require('../utils/storage-names');
 const router = express.Router();
 const prisma = require('../config/database');
 const { authenticate, requireRole } = require('../middleware/auth');
@@ -385,10 +386,9 @@ router.post('/:id/upload-source', upload.single('file'), async (req, res, next) 
     if (!req.file) throw new BadRequestError('No file uploaded');
 
     const filename = sanitizeFilename(req.file.originalname);
-    const objectKey = `${req.tenant.id}/templates/${Date.now()}-${filename}`;
+    const objectKey = buildObjectKey(req.tenant.id, 'templates', filename);
 
     await storageService.uploadFile(req.file.buffer, objectKey, {
-      originalName: filename,
       mimeType: req.file.mimetype,
     }, false);
 
@@ -507,10 +507,9 @@ router.post('/generate', async (req, res, next) => {
     const clientName = folder.client?.companyName || `${folder.client?.firstName || ''} ${folder.client?.lastName || ''}`.trim();
     const docName = titre || `${template.name} - ${clientName}${adv.suffixeTitre || ''}`; // DOC-FIX-2 B — + destinataire
     const filename = sanitizeFilename(`${docName}.docx`);
-    const objectKey = `${req.tenant.id}/documents/${Date.now()}-${filename}`;
+    const objectKey = buildObjectKey(req.tenant.id, 'documents', filename);
 
     const uploaded = await storageService.uploadFile(docBuffer, objectKey, {
-      originalName: filename,
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     }, false);
 

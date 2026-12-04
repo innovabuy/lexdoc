@@ -1,304 +1,217 @@
+/**
+ * Envoi des e-mails — EXT-1.
+ *
+ * UNE SEULE PORTE D'ENVOI : `deliver()`. Tout e-mail de l'application y passe et y est journalisé (email_logs).
+ *
+ * UN SEUL RELAIS SMTP, configuré par le cabinet (ops/EXTRANET.md) : Scaleway Transactional Email
+ * (smtp.tem.scaleway.com, avec identifiant) ou relais SMTP Google Workspace (smtp-relay.gmail.com, authentifié
+ * par l'adresse IP du serveur, sans identifiant). L'ancien envoi par un compte Gmail personnel est RETIRÉ ;
+ * les anciennes variables SMTP_* ne sont plus lues. Aucun repli vers une autre configuration.
+ *
+ *   EMAIL_SENDING_ENABLED=true   (posé EN DERNIER, après vérification du domaine et envoi de test)
+ *   EMAIL_SMTP_HOST              (obligatoire)
+ *   EMAIL_SMTP_PORT              (587 par défaut, STARTTLS ; 465 = TLS direct)
+ *   EMAIL_SMTP_USER / EMAIL_SMTP_PASSWORD   (facultatifs ; si l'un est renseigné, les deux sont exigés)
+ *   EMAIL_FROM_ADDRESS           (obligatoire, adresse e-mail valide)
+ *   EMAIL_FROM_NAME              (facultatif ; repli : nom du cabinet)
+ * Envoi DÉSACTIVÉ tant que ces conditions ne sont pas réunies : rien ne part, l'e-mail est journalisé
+ * « DISABLED / non envoyé : envoi désactivé » et l'appelant reçoit { status: 'disabled' }.
+ *
+ * TLS toujours vérifié. Reply-To : e-mail du cabinet (tenant).
+ */
 const nodemailer = require('nodemailer');
-const handlebars = require('handlebars');
 const fs = require('fs').promises;
 const path = require('path');
+const handlebars = require('handlebars');
+const prisma = require('../config/database');
+const logger = require('../config/logger');
+const tpl = require('./email-templates');
+
+const MSG_DISABLED = 'non envoyé : envoi désactivé';
+const EMAIL_RE = /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/;
+const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+const v = (env, k) => (env[k] || '').trim();
+
+/** État de la configuration d'envoi. Ne renvoie que des NOMS de variables, jamais de valeur. */
+function emailConfigStatus(env = process.env) {
+  const reasons = [];
+  if (v(env, 'EMAIL_SENDING_ENABLED') !== 'true') reasons.push('EMAIL_SENDING_ENABLED n\'est pas « true »');
+  if (!HOST_RE.test(v(env, 'EMAIL_SMTP_HOST'))) reasons.push('EMAIL_SMTP_HOST absent ou invalide');
+  const port = v(env, 'EMAIL_SMTP_PORT');
+  if (port && !/^\d{2,5}$/.test(port)) reasons.push('EMAIL_SMTP_PORT invalide');
+  const user = v(env, 'EMAIL_SMTP_USER');
+  const pass = v(env, 'EMAIL_SMTP_PASSWORD');
+  if (!!user !== !!pass) reasons.push('EMAIL_SMTP_USER et EMAIL_SMTP_PASSWORD : renseigner les deux ou aucun');
+  if (!EMAIL_RE.test(v(env, 'EMAIL_FROM_ADDRESS'))) reasons.push('EMAIL_FROM_ADDRESS absente ou invalide');
+  return { enabled: reasons.length === 0, reasons, authenticated: !!(user && pass) };
+}
 
 class EmailService {
   constructor() {
-    this.transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: parseInt(process.env.SMTP_PORT, 10) || 587,
-      secure: false,
-      auth: process.env.SMTP_USER ? {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
-      } : undefined,
-      tls: {
-        rejectUnauthorized: false,
-      },
-    });
+    this._transporter = null;
+    this._transportKey = null;
   }
 
-  async sendEmail(to, subject, template, data) {
-    const templatePath = path.join(__dirname, '../templates', `${template}.html`);
-    const templateContent = await fs.readFile(templatePath, 'utf-8');
-    const compiled = handlebars.compile(templateContent);
-    const html = compiled(data);
+  /** Transport SMTP unique (créé à la demande, recréé si la configuration change). TLS toujours vérifié. */
+  transport() {
+    const host = v(process.env, 'EMAIL_SMTP_HOST');
+    const port = parseInt(v(process.env, 'EMAIL_SMTP_PORT') || '587', 10);
+    const user = v(process.env, 'EMAIL_SMTP_USER');
+    const key = [host, port, user].join('|');
+    if (!this._transporter || this._transportKey !== key) {
+      this._transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure: port === 465,
+        requireTLS: port !== 465,
+        ...(user ? { auth: { user, pass: v(process.env, 'EMAIL_SMTP_PASSWORD') } } : {}),
+        tls: { rejectUnauthorized: true, servername: host },
+      });
+      this._transportKey = key;
+    }
+    return this._transporter;
+  }
 
-    await this.transporter.sendMail({
-      from: process.env.SMTP_FROM,
-      to,
-      subject,
-      html,
-    });
+  status() { return emailConfigStatus(); }
+
+  async _log({ to, subject, template, status, errorMessage, notificationId, tenantId }) {
+    if (!tenantId) { logger.warn('email_logs : envoi sans cabinet, non journalisé', { template }); return; }
+    try {
+      await prisma.emailLog.create({ data: {
+        to: String(to).slice(0, 320), subject: String(subject).slice(0, 500), template, status,
+        errorMessage: errorMessage ? String(errorMessage).slice(0, 1000) : null, notificationId: notificationId || null, tenantId,
+      } });
+    } catch (e) { logger.error('email_logs : écriture impossible', { error: e.message, template }); }
+  }
+
+  /**
+   * Porte d'envoi unique. Ne lève jamais : renvoie { status: 'sent' | 'disabled' | 'failed', message, error? }.
+   * @param tenantId cabinet au nom duquel l'e-mail part (nom affiché + Reply-To + journal)
+   */
+  async deliver({ tenantId, to, subject, html, text, template, notificationId }) {
+    const tenant = tenantId
+      ? await prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, email: true } }).catch(() => null)
+      : null;
+    const cfg = emailConfigStatus();
+    if (!cfg.enabled) {
+      await this._log({ to, subject, template, status: 'DISABLED', errorMessage: MSG_DISABLED, notificationId, tenantId });
+      logger.info('E-mail non envoyé : envoi désactivé', { template, reasons: cfg.reasons });
+      return { status: 'disabled', message: MSG_DISABLED };
+    }
+    if (!EMAIL_RE.test(String(to || ''))) {
+      await this._log({ to: to || '(vide)', subject, template, status: 'FAILED', errorMessage: 'adresse du destinataire invalide', notificationId, tenantId });
+      return { status: 'failed', message: 'adresse du destinataire invalide', error: 'adresse du destinataire invalide' };
+    }
+    const replyTo = tenant && EMAIL_RE.test(tenant.email || '') ? tenant.email : undefined;
+    try {
+      await this.transport().sendMail({
+        from: { name: v(process.env, 'EMAIL_FROM_NAME') || (tenant && tenant.name) || 'Espace client', address: v(process.env, 'EMAIL_FROM_ADDRESS') },
+        replyTo,
+        to,
+        subject,
+        html,
+        text,
+      });
+      await this._log({ to, subject, template, status: 'SENT', notificationId, tenantId });
+      return { status: 'sent', message: 'envoyé' };
+    } catch (e) {
+      const msg = (e && (e.response || e.message)) ? String(e.response || e.message).replace(/\s+/g, ' ').slice(0, 300) : 'erreur inconnue';
+      await this._log({ to, subject, template, status: 'FAILED', errorMessage: msg, notificationId, tenantId });
+      logger.error('E-mail en échec', { template, error: msg });
+      return { status: 'failed', message: msg, error: msg };
+    }
+  }
+
+  async _tenantName(tenantId) {
+    const t = tenantId ? await prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } }).catch(() => null) : null;
+    return (t && t.name) || 'Votre cabinet';
+  }
+
+  // --------------------------------------------------------------------------------------------
+  // Modèles handlebars (signatures) — {{ }} échappe les valeurs.
+  // --------------------------------------------------------------------------------------------
+  async sendEmail(to, subject, template, data, tenantId) {
+    const templateContent = await fs.readFile(path.join(__dirname, '../templates', `${template}.html`), 'utf-8');
+    const html = handlebars.compile(templateContent)(data);
+    return this.deliver({ tenantId, to, subject, html, template });
   }
 
   async sendSignatureInvitation(signature, document) {
-    await this.sendEmail(
-      signature.signerEmail,
-      'Document en attente de signature',
-      'signature-invitation',
-      {
-        signerName: signature.signerName,
-        documentName: document.name,
-        signatureUrl: signature.signatureUrl,
-        deadline: document.signatureDeadline,
-      }
-    );
+    return this.sendEmail(signature.signerEmail, 'Document en attente de signature', 'signature-invitation', {
+      signerName: signature.signerName, documentName: document.name, signatureUrl: signature.signatureUrl, deadline: document.signatureDeadline,
+    }, document.tenantId);
   }
 
   async sendSignatureReminder(signature, document, reminderNumber, options = {}) {
-    // Use progressive template based on reminder number
-    const templateName = `signature-reminder-${Math.min(reminderNumber, 3)}`;
-
-    // Subject becomes more urgent with each reminder
+    const n = Math.min(reminderNumber, 3);
     const subjects = {
       1: `Rappel : Document "${document.name}" en attente de signature`,
       2: `2e rappel : Document "${document.name}" - Action requise`,
       3: `URGENT - Dernier rappel : Document "${document.name}"`,
     };
-    const subject = subjects[Math.min(reminderNumber, 3)];
-
-    await this.sendEmail(
-      signature.signerEmail,
-      subject,
-      templateName,
-      {
-        signerName: signature.signerName,
-        documentName: document.name,
-        folderName: options.folderName || document.folder?.title,
-        signatureUrl: signature.signatureUrl,
-        reminderNumber,
-        tenantName: options.tenantName || document.tenant?.name || 'Votre cabinet',
-        unsubscribeUrl: options.unsubscribeUrl || '#',
-      }
-    );
+    return this.sendEmail(signature.signerEmail, subjects[n], `signature-reminder-${n}`, {
+      signerName: signature.signerName, documentName: document.name, folderName: options.folderName || document.folder?.title,
+      signatureUrl: signature.signatureUrl, reminderNumber, tenantName: options.tenantName || document.tenant?.name || 'Votre cabinet', unsubscribeUrl: options.unsubscribeUrl || '#',
+    }, options.tenantId || document.tenantId);
   }
 
-  /**
-   * Send signature reminder with full context (for tracking-based reminders)
-   */
-  async sendTrackingReminder({ recipientEmail, recipientName, documentName, folderName, signatureUrl, reminderNumber, tenantName }) {
-    const templateName = `signature-reminder-${Math.min(reminderNumber, 3)}`;
-
+  async sendTrackingReminder({ recipientEmail, recipientName, documentName, folderName, signatureUrl, reminderNumber, tenantName, tenantId }) {
+    const n = Math.min(reminderNumber, 3);
     const subjects = {
       1: `Rappel : Document "${documentName}" en attente de signature`,
       2: `2e rappel : Document "${documentName}" - Action requise`,
       3: `URGENT - Dernier rappel : Document "${documentName}"`,
     };
-    const subject = subjects[Math.min(reminderNumber, 3)];
-
-    await this.sendEmail(
-      recipientEmail,
-      subject,
-      templateName,
-      {
-        signerName: recipientName,
-        documentName,
-        folderName,
-        signatureUrl,
-        reminderNumber,
-        tenantName: tenantName || 'Votre cabinet',
-        unsubscribeUrl: '#',
-      }
-    );
+    return this.sendEmail(recipientEmail, subjects[n], `signature-reminder-${n}`, {
+      signerName: recipientName, documentName, folderName, signatureUrl, reminderNumber, tenantName: tenantName || 'Votre cabinet', unsubscribeUrl: '#',
+    }, tenantId);
   }
 
-  async sendClientInvitation({ to, clientName, folderTitle, tenantName, activationLink, expiresIn }) {
-    // Use inline template if file doesn't exist
-    const subject = `${tenantName} - Invitation à votre espace client`;
-
-    const html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <style>
-          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-          .header { background: #0066ff; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-          .content { background: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px; }
-          .button { display: inline-block; background: #0066ff; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; margin: 20px 0; }
-          .footer { text-align: center; color: #666; font-size: 12px; margin-top: 20px; }
-        </style>
-      </head>
-      <body>
-        <div class="container">
-          <div class="header">
-            <h1>${tenantName}</h1>
-          </div>
-          <div class="content">
-            <p>Bonjour ${clientName},</p>
-            <p>Vous êtes invité(e) à accéder à votre espace client pour consulter les documents relatifs à votre dossier :</p>
-            <p><strong>${folderTitle}</strong></p>
-            <p>Pour activer votre compte et définir votre mot de passe, cliquez sur le bouton ci-dessous :</p>
-            <p style="text-align: center;">
-              <a href="${activationLink}" class="button">Activer mon compte</a>
-            </p>
-            <p><small>Ce lien expire dans ${expiresIn}.</small></p>
-            <p>Si vous n'êtes pas à l'origine de cette demande, vous pouvez ignorer cet email.</p>
-            <p>Cordialement,<br>${tenantName}</p>
-          </div>
-          <div class="footer">
-            <p>Cet email a été envoyé automatiquement via LexDoc.</p>
-          </div>
-        </div>
-      </body>
-      </html>
-    `;
-
-    await this.transporter.sendMail({
-      from: process.env.SMTP_FROM || 'noreply@lexdoc.fr',
-      to,
-      subject,
-      html,
-    });
+  // --------------------------------------------------------------------------------------------
+  // Extranet client (textes « à valider par le cabinet » : services/email-templates.js)
+  // --------------------------------------------------------------------------------------------
+  async sendClientInvitation({ tenantId, to, client, folderTitle, activationLink, validityDays }) {
+    const m = tpl.invitation({ cabinet: await this._tenantName(tenantId), client, dossier: folderTitle, link: activationLink, validityDays });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-invitation' });
   }
 
-  async sendDocumentRequestReminder({ to, clientName, requestTitle, folderTitle, dueDate, reminderCount, tenantName }) {
-    const subjects = {
-      1: `Rappel : Document demandé - "${requestTitle}"`,
-      2: `2e rappel : Document demandé - "${requestTitle}"`,
-      3: `URGENT - Dernier rappel : Document demandé - "${requestTitle}"`,
-    };
-    const subject = subjects[Math.min(reminderCount || 1, 3)] || subjects[1];
-
-    const html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <style>
-          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-          .header { background: #0066ff; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-          .content { background: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px; }
-          .highlight { background: #fff3cd; border-left: 4px solid #f59e0b; padding: 12px 16px; margin: 16px 0; border-radius: 4px; }
-          .footer { text-align: center; color: #666; font-size: 12px; margin-top: 20px; }
-        </style>
-      </head>
-      <body>
-        <div class="container">
-          <div class="header">
-            <h1>${tenantName || 'Votre cabinet'}</h1>
-          </div>
-          <div class="content">
-            <p>Bonjour ${clientName},</p>
-            <p>Nous vous rappelons qu'un document vous a été demandé dans le cadre de votre dossier :</p>
-            <div class="highlight">
-              <strong>${requestTitle}</strong><br>
-              Dossier : ${folderTitle}
-              ${dueDate ? `<br>Date limite : ${dueDate}` : ''}
-            </div>
-            <p>Merci de nous transmettre ce document dans les meilleurs délais via votre espace client.</p>
-            <p>Cordialement,<br>${tenantName || 'Votre cabinet'}</p>
-          </div>
-          <div class="footer">
-            <p>Cet email a été envoyé automatiquement via LexDoc.</p>
-          </div>
-        </div>
-      </body>
-      </html>
-    `;
-
-    await this.transporter.sendMail({
-      from: process.env.SMTP_FROM || 'noreply@lexdoc.fr',
-      to,
-      subject,
-      html,
-    });
+  async sendClientAccessReady({ tenantId, to, client, folderTitle, loginLink }) {
+    const m = tpl.accesDisponible({ cabinet: await this._tenantName(tenantId), client, dossier: folderTitle, link: loginLink });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-acces-disponible' });
   }
 
-  async sendFormCompletionEmail({ to, clientName, tenantName, formLink, expiresIn }) {
-    const subject = `${tenantName} - Formulaire de complétude à remplir`;
-
-    const html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <style>
-          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-          .header { background: #0066ff; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-          .content { background: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px; }
-          .button { display: inline-block; background: #0066ff; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; margin: 20px 0; }
-          .footer { text-align: center; color: #666; font-size: 12px; margin-top: 20px; }
-        </style>
-      </head>
-      <body>
-        <div class="container">
-          <div class="header">
-            <h1>${tenantName}</h1>
-          </div>
-          <div class="content">
-            <p>Bonjour ${clientName},</p>
-            <p>Votre cabinet vous invite à compléter vos informations personnelles via un formulaire en ligne sécurisé.</p>
-            <p>Ces informations sont nécessaires pour le bon suivi de votre dossier.</p>
-            <p style="text-align: center;">
-              <a href="${formLink}" class="button">Compléter mes informations</a>
-            </p>
-            <p><small>Ce lien expire dans ${expiresIn}.</small></p>
-            <p>Cordialement,<br>${tenantName}</p>
-          </div>
-          <div class="footer">
-            <p>Cet email a été envoyé automatiquement via LexDoc.</p>
-          </div>
-        </div>
-      </body>
-      </html>
-    `;
-
-    await this.transporter.sendMail({
-      from: process.env.SMTP_FROM || 'noreply@lexdoc.fr',
-      to,
-      subject,
-      html,
-    });
+  async sendInvitationReminder({ tenantId, to, client, invitedAt, activationLink, validityDays }) {
+    const m = tpl.relanceInvitation({ cabinet: await this._tenantName(tenantId), client, invitedAt, link: activationLink, validityDays });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-relance-invitation' });
   }
 
-  async sendDocumentReady({ to, clientName, documentName, tenantName, portalLink }) {
-    const subject = `${tenantName} - Nouveau document disponible`;
+  async sendDocumentsShared({ tenantId, to, client, folderTitle, documents, portalLink }) {
+    const m = tpl.documentsPartages({ cabinet: await this._tenantName(tenantId), client, dossier: folderTitle, documents, link: portalLink });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-documents-partages' });
+  }
 
-    const html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <style>
-          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-          .header { background: #0066ff; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-          .content { background: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px; }
-          .button { display: inline-block; background: #0066ff; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; margin: 20px 0; }
-        </style>
-      </head>
-      <body>
-        <div class="container">
-          <div class="header">
-            <h1>${tenantName}</h1>
-          </div>
-          <div class="content">
-            <p>Bonjour ${clientName},</p>
-            <p>Un nouveau document est disponible dans votre espace client :</p>
-            <p><strong>${documentName}</strong></p>
-            <p style="text-align: center;">
-              <a href="${portalLink}" class="button">Accéder à mon espace</a>
-            </p>
-            <p>Cordialement,<br>${tenantName}</p>
-          </div>
-        </div>
-      </body>
-      </html>
-    `;
+  async sendPasswordReset({ tenantId, to, resetLink, validityMinutes }) {
+    const m = tpl.motDePasseOublie({ cabinet: await this._tenantName(tenantId), link: resetLink, validityMinutes });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-mot-de-passe-oublie' });
+  }
 
-    await this.transporter.sendMail({
-      from: process.env.SMTP_FROM || 'noreply@lexdoc.fr',
-      to,
-      subject,
-      html,
-    });
+  async sendDepositAlert({ tenantId, to, client, reference, folderTitle, files, requestTitle, folderLink }) {
+    const m = tpl.alerteDepot({ client, reference, dossier: folderTitle, fichiers: files, demande: requestTitle, link: folderLink });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-alerte-depot' });
+  }
+
+  async sendDocumentRequestReminder({ tenantId, to, clientName, requestTitle, folderTitle, dueDate }) {
+    const m = tpl.relanceDemande({ cabinet: await this._tenantName(tenantId), client: clientName, demande: requestTitle, dossier: folderTitle, echeance: dueDate });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'relance-demande-document' });
+  }
+
+  async sendFormCompletionEmail({ tenantId, to, clientName, formLink, expiresIn }) {
+    const m = tpl.formulaire({ cabinet: await this._tenantName(tenantId), client: clientName, link: formLink, validity: expiresIn });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'formulaire-client' });
   }
 }
 
-module.exports = new EmailService();
+const instance = new EmailService();
+module.exports = instance;
+module.exports.emailConfigStatus = emailConfigStatus;
+module.exports.MSG_DISABLED = MSG_DISABLED;

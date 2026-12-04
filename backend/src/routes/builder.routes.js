@@ -1,4 +1,5 @@
 const express = require('express');
+const { buildObjectKey, contentDisposition } = require('../utils/storage-names');
 const router = express.Router();
 const prisma = require('../config/database');
 const { authenticate, requireRole } = require('../middleware/auth');
@@ -500,12 +501,11 @@ router.post('/generate', async (req, res, next) => {
 
       const docName = `${result.templateName || 'Document'} - ${new Date().toLocaleDateString('fr-FR')}`;
       const filename = sanitizeFilename(`${docName}.html`);
-      const objectKey = `${req.tenant.id}/documents/${Date.now()}-${filename}`;
+      const objectKey = buildObjectKey(req.tenant.id, 'documents', filename);
       const contentBuffer = Buffer.from(result.content, 'utf-8');
 
       // Upload to MinIO
       const uploaded = await storageService.uploadFile(contentBuffer, objectKey, {
-        originalName: filename,
         mimeType: 'text/html',
       }, true);
 
@@ -618,10 +618,9 @@ router.post('/generate-pdf', async (req, res, next) => {
       if (folder) {
         const docName = `${result.templateName || 'Document'} - ${new Date().toLocaleDateString('fr-FR')}`;
         const filename = sanitizeFilename(`${docName}.pdf`);
-        const objectKey = `${req.tenant.id}/documents/${Date.now()}-${filename}`;
+        const objectKey = buildObjectKey(req.tenant.id, 'documents', filename);
 
         const uploaded = await storageService.uploadFile(pdfBuffer, objectKey, {
-          originalName: filename,
           mimeType: 'application/pdf',
         }, true);
 

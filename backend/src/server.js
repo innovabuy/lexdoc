@@ -22,6 +22,7 @@ const { errorHandler, notFoundHandler } = require('./middleware/errorHandler');
 const { generalLimiter } = require('./middleware/rateLimiter');
 const routes = require('./routes');
 const reminderJob = require('./jobs/reminder.job');
+const extranetJob = require('./jobs/extranet.job');
 const backupJob = require('./jobs/backup.job');
 
 const app = express();
@@ -145,6 +146,7 @@ const server = app.listen(PORT, HOST, () => {
   // Start scheduled jobs
   if (process.env.NODE_ENV !== 'test') {
     reminderJob.start();
+    extranetJob.start(); // EXT-1 — e-mails regroupés de partage + relances d'invitation (toutes les 15 min)
     // backupJob.start() — DÉSACTIVÉ 2026-05-19. Backup nocturne assuré par cron
     // système /opt/backups/lexdoc/backup.sh (crontab root, 0 3 * * *, rétention 7j).
     // La route API /api/backups/database reste fonctionnelle (snapshots manuels).

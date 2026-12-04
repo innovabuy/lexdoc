@@ -46,22 +46,13 @@ export default function ExtranetLayout() {
             >
               Mon profil
             </NavLink>
-            {access?.features?.enableMessaging && (
-              <NavLink
-                to="/extranet/messages"
-                className={({ isActive }) => `ext-nav-link ${isActive ? 'ext-nav-link--active' : ''}`}
-              >
-                Messagerie
-              </NavLink>
-            )}
-            {access?.features?.enableAgenda && (
-              <NavLink
-                to="/extranet/agenda"
-                className={({ isActive }) => `ext-nav-link ${isActive ? 'ext-nav-link--active' : ''}`}
-              >
-                Agenda
-              </NavLink>
-            )}
+            {/* EXT-1 (D13) — Messagerie et Agenda retirés : ces écrans n'existent pas. */}
+            <NavLink
+              to="/extranet/password"
+              className={({ isActive }) => `ext-nav-link ${isActive ? 'ext-nav-link--active' : ''}`}
+            >
+              Mot de passe
+            </NavLink>
           </nav>
 
           <div className="ext-header-right">

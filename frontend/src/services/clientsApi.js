@@ -55,5 +55,6 @@ export async function deleteClient(id, force = false) {
 
 export async function inviteExtranet(id) {
   const { data } = await api.post(`/clients/${id}/invite-extranet`);
-  return data.data;
+  // EXT-1 — message réel (envoyé / non envoyé) et avertissement renvoyés par le serveur.
+  return { ...data.data, message: data.message, warning: data.warning };
 }

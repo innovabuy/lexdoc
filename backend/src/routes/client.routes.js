@@ -9,6 +9,8 @@ const { BadRequestError, NotFoundError } = require('../utils/errors');
 const logger = require('../config/logger');
 const crypto = require('crypto');
 const emailService = require('../services/email.service');
+const extranetAccess = require('../services/extranet-access.service');
+const { clientSalutation } = require('../services/email-templates');
 const notificationService = require('../services/notification.service');
 
 router.use(authenticate);
@@ -657,25 +659,32 @@ router.post('/:id/send-form', async (req, res, next) => {
 
     // Send form completion email
     const formLink = `${process.env.CLIENT_PORTAL_URL || process.env.FRONTEND_URL}/extranet/form/${token}`;
-    try {
-      await emailService.sendFormCompletionEmail({
-        to: client.email,
-        clientName: client.companyName || `${client.firstName || ''} ${client.lastName || ''}`.trim() || 'Client',
-        tenantName: req.tenant.name,
-        formLink,
-        expiresIn: '7 jours',
-      });
-    } catch (emailError) {
-      logger.error('Failed to send form completion email:', emailError);
+    // EXT-1 — porte d'envoi unique : le résultat réel (envoyé / désactivé / échec) est renvoyé à l'écran.
+    const mail = await emailService.sendFormCompletionEmail({
+      tenantId: req.tenant.id,
+      to: client.email,
+      clientName: clientSalutation(client),
+      formLink,
+      expiresIn: '7 jours',
+    });
+    const message = {
+      sent: `Formulaire envoyé à ${client.email}`,
+      disabled: 'Lien du formulaire créé, e-mail non envoyé : l\'envoi d\'e-mails n\'est pas encore configuré.',
+      failed: `Lien du formulaire créé, mais l'e-mail à ${client.email} n'a pas pu être envoyé (${mail.message}).`,
+    }[mail.status];
+
+    logger.info('Client form', { clientId: client.id, emailStatus: mail.status });
+
+    if (mail.status === 'failed') {
+      return res.status(502).json({ success: false, error: { code: 'FORM_EMAIL_FAILED', message }, data: { emailStatus: mail.status } });
     }
-
-    logger.info('Client form sent', { clientId: client.id, email: client.email });
-
     return successResponse(res, {
       success: true,
-      message: `Formulaire envoyé à ${client.email}`,
+      message,
+      emailStatus: mail.status,
+      warning: mail.status === 'disabled',
       token,
-    });
+    }, message);
   } catch (error) {
     next(error);
   }
@@ -686,7 +695,9 @@ router.post('/:id/send-form', async (req, res, next) => {
 // ============================================================================
 
 // Invite client to extranet
-router.post('/:id/invite-extranet', async (req, res, next) => {
+// EXT-1 — réinvitation sans coupure d'un accès actif (point 4), résultat réel de l'e-mail (point 5),
+// relances d'invitation J+3/J+7/J+14 (point 6), rôles autorisés (D2).
+router.post('/:id/invite-extranet', extranetAccess.requireInviteRole, async (req, res, next) => {
   try {
     const client = await prisma.client.findFirst({
       where: { id: req.params.id, tenantId: req.tenant.id, deletedAt: null },
@@ -694,128 +705,24 @@ router.post('/:id/invite-extranet', async (req, res, next) => {
     if (!client) throw new NotFoundError('Client introuvable');
     if (!client.email) throw new BadRequestError('Client has no email address');
 
-    // Find the client's folders and create ClientAccess for each
     const folders = await prisma.folder.findMany({
       where: { clientId: client.id, tenantId: req.tenant.id, deletedAt: null },
+      orderBy: { createdAt: 'asc' },
     });
-
     if (folders.length === 0) {
       throw new BadRequestError('Client has no folders');
     }
 
-    const tokenExpiresAt = new Date();
-    tokenExpiresAt.setDate(tokenExpiresAt.getDate() + 7);
+    const outcome = await extranetAccess.inviteClient({
+      tenant: req.tenant, client, folders, email: client.email, userId: req.user.id,
+    });
 
-    // Primary token stored on the client record for the activation link
-    const primaryToken = crypto.randomBytes(32).toString('hex');
-
-    // Create or update ClientAccess for each folder (unique token per access)
-    // Track the token for the first folder — used in the email activation link
-    let firstFolderToken = null;
-    for (const folder of folders) {
-      const existing = await prisma.clientAccess.findUnique({
-        where: { folderId_email: { folderId: folder.id, email: client.email.toLowerCase() } },
-      });
-
-      if (!existing) {
-        const folderToken = crypto.randomBytes(32).toString('hex');
-        if (!firstFolderToken) firstFolderToken = folderToken;
-        await prisma.clientAccess.create({
-          data: {
-            folderId: folder.id,
-            email: client.email.toLowerCase(),
-            activationToken: folderToken,
-            tokenExpiresAt,
-          },
-        });
-      } else {
-        // Reset access (whether activated or not) with a new token
-        const folderToken = crypto.randomBytes(32).toString('hex');
-        if (!firstFolderToken) firstFolderToken = folderToken;
-        await prisma.clientAccess.update({
-          where: { id: existing.id },
-          data: {
-            activationToken: folderToken,
-            tokenExpiresAt,
-            isActivated: false,
-            passwordHash: null,
-          },
-        });
-      }
-    }
-
-    // Update client invitation fields
     await prisma.client.update({
       where: { id: client.id },
-      data: {
-        hasExternet: true,
-        invitationToken: primaryToken,
-        invitationSentAt: new Date(),
-        invitationExpiresAt: tokenExpiresAt,
-      },
+      data: { hasExternet: true, invitationSentAt: new Date() },
     });
 
-    // Create automatic reminders (J+3, J+7, J+14)
-    const now = new Date();
-    const reminders = [
-      { days: 3, number: 1 },
-      { days: 7, number: 2 },
-      { days: 14, number: 3 },
-    ];
-
-    for (const r of reminders) {
-      const scheduledAt = new Date(now);
-      scheduledAt.setDate(scheduledAt.getDate() + r.days);
-
-      await prisma.clientReminder.create({
-        data: {
-          tenantId: req.tenant.id,
-          clientId: client.id,
-          type: 'profile_completion',
-          scheduledAt,
-          reminderNumber: r.number,
-          channel: 'email',
-          status: 'pending',
-        },
-      });
-    }
-
-    // Timeline event
-    const firstFolder = folders[0];
-    await prisma.timelineEvent.create({
-      data: {
-        folderId: firstFolder.id,
-        type: 'extranet_invitation',
-        description: `Invitation extranet envoyée à ${client.email}`,
-        userId: req.user.id,
-        metadata: { clientId: client.id, email: client.email },
-      },
-    });
-
-    // Send invitation email — use the first folder's activation token (the one verify-token/activate will look up)
-    const emailToken = firstFolderToken || primaryToken;
-    const activationUrl = `${process.env.CLIENT_PORTAL_URL || process.env.FRONTEND_URL}/extranet/activate/${emailToken}`;
-    try {
-      await emailService.sendClientInvitation({
-        to: client.email,
-        clientName: client.companyName || `${client.firstName || ''} ${client.lastName || ''}`.trim() || 'Client',
-        folderTitle: firstFolder.title,
-        tenantName: req.tenant.name,
-        activationLink: activationUrl,
-        expiresIn: '7 jours',
-      });
-    } catch (emailError) {
-      logger.error('Failed to send extranet invitation email:', emailError);
-    }
-
-    logger.info('Extranet invitation sent', { clientId: client.id, email: client.email });
-
-    return successResponse(res, {
-      activationUrl,
-      email: client.email,
-      foldersCount: folders.length,
-      remindersCreated: reminders.length,
-    }, 'Invitation extranet envoyée');
+    return extranetAccess.sendInvitationResponse(res, outcome, { email: client.email.toLowerCase(), foldersCount: folders.length });
   } catch (error) {
     next(error);
   }
@@ -849,20 +756,19 @@ router.post('/:id/remind-extranet', async (req, res, next) => {
       },
     });
 
-    // Send email
-    try {
-      await emailService.sendDocumentRequestReminder({
-        to: client.email,
-        clientName: client.companyName || `${client.firstName || ''} ${client.lastName || ''}`.trim() || 'Client',
-        requestTitle: 'Compléter votre fiche d\'informations',
-        folderTitle: '',
-        dueDate: null,
-        reminderCount: 0,
-        tenantName: req.tenant.name,
-      });
-    } catch (emailError) {
-      logger.error('Failed to send extranet reminder email:', emailError);
-    }
+    // Send email — EXT-1 : porte d'envoi unique, résultat réel renvoyé à l'écran.
+    const mail = await emailService.sendDocumentRequestReminder({
+      tenantId: req.tenant.id,
+      to: client.email,
+      clientName: clientSalutation(client),
+      requestTitle: 'Compléter votre fiche d\'informations',
+      folderTitle: '',
+      dueDate: null,
+    });
+    await prisma.clientReminder.updateMany({
+      where: { tenantId: req.tenant.id, clientId: client.id, reminderNumber: 0, status: 'sent', sentAt: { gte: new Date(Date.now() - 60000) } },
+      data: { status: mail.status === 'sent' ? 'sent' : 'not_sent' },
+    });
 
     // Timeline event
     const firstFolder = await prisma.folder.findFirst({
@@ -873,13 +779,22 @@ router.post('/:id/remind-extranet', async (req, res, next) => {
         data: {
           folderId: firstFolder.id,
           type: 'extranet_relance',
-          description: `Relance extranet envoyée à ${client.email}`,
+          description: `Relance extranet ${mail.status === 'sent' ? 'envoyée' : 'NON envoyée'} à ${client.email}`,
+          metadata: { emailStatus: mail.status },
           userId: req.user.id,
         },
       });
     }
 
-    return successResponse(res, null, 'Relance envoyée');
+    const message = {
+      sent: 'Relance envoyée',
+      disabled: 'Relance non envoyée : l\'envoi d\'e-mails n\'est pas encore configuré.',
+      failed: `Relance non envoyée : échec d'envoi (${mail.message}).`,
+    }[mail.status];
+    if (mail.status === 'failed') {
+      return res.status(502).json({ success: false, error: { code: 'REMINDER_EMAIL_FAILED', message }, data: { emailStatus: mail.status } });
+    }
+    return res.status(200).json({ success: true, message, warning: mail.status === 'disabled', data: { emailStatus: mail.status } });
   } catch (error) {
     next(error);
   }

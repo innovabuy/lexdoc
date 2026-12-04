@@ -1,13 +1,12 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../config/database');
-const crypto = require('crypto');
 const { authenticate } = require('../middleware/auth');
 const { enforceTenant } = require('../middleware/tenant');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { NotFoundError, BadRequestError } = require('../utils/errors');
 const { parsePaginationParams, omitSensitiveFields } = require('../utils/helpers');
-const emailService = require('../services/email.service');
+const extranetAccess = require('../services/extranet-access.service');
 
 router.use(authenticate);
 router.use(enforceTenant);
@@ -66,6 +65,8 @@ router.get('/', async (req, res, next) => {
       ...omitSensitiveFields(a),
       passwordHash: undefined,
       activationToken: undefined,
+      activationTokenHash: undefined,
+      resetTokenHash: undefined,
     }));
 
     return paginatedResponse(res, sanitized, { page, pageSize, total });
@@ -104,6 +105,8 @@ router.get('/:id', async (req, res, next) => {
       ...omitSensitiveFields(access),
       passwordHash: undefined,
       activationToken: undefined,
+      activationTokenHash: undefined,
+      resetTokenHash: undefined,
     });
   } catch (error) {
     next(error);
@@ -111,93 +114,29 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // Invite client to folder (create access)
-router.post('/invite', async (req, res, next) => {
+// EXT-1 — même logique que la fiche client : accès actif jamais coupé, résultat réel de l'e-mail, relances, rôles (D2).
+router.post('/invite', extranetAccess.requireInviteRole, async (req, res, next) => {
   try {
     const { folderId, email } = req.body;
 
     if (!folderId || !email) {
       throw new BadRequestError('Folder ID and email are required');
     }
+    if (!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(String(email).trim())) {
+      throw new BadRequestError('Adresse e-mail invalide');
+    }
 
     // Verify folder belongs to tenant
     const folder = await prisma.folder.findFirst({
-      where: { id: folderId, tenantId: req.tenant.id },
-      include: { client: true, tenant: true },
+      where: { id: folderId, tenantId: req.tenant.id, deletedAt: null },
+      include: { client: true },
     });
-
     if (!folder) throw new NotFoundError('Folder not found');
 
-    // Check if access already exists
-    const existingAccess = await prisma.clientAccess.findUnique({
-      where: { folderId_email: { folderId, email: email.trim().toLowerCase() } },
+    const outcome = await extranetAccess.inviteClient({
+      tenant: req.tenant, client: folder.client, folders: [folder], email, userId: req.user.id,
     });
-
-    if (existingAccess) {
-      // Reset access (whether activated or not) with a new token
-      const activationToken = crypto.randomBytes(32).toString('hex');
-      const tokenExpiresAt = new Date();
-      tokenExpiresAt.setDate(tokenExpiresAt.getDate() + 7); // 7 days
-
-      await prisma.clientAccess.update({
-        where: { id: existingAccess.id },
-        data: {
-          activationToken,
-          tokenExpiresAt,
-          isActivated: false,
-          passwordHash: null,
-        },
-      });
-
-      // Send invitation email
-      try {
-        await emailService.sendClientInvitation({
-          to: email,
-          clientName: folder.client?.companyName ||
-            `${folder.client?.firstName || ''} ${folder.client?.lastName || ''}`.trim() ||
-            'Client',
-          folderTitle: folder.title,
-          tenantName: folder.tenant.name,
-          activationLink: `${process.env.CLIENT_PORTAL_URL || process.env.FRONTEND_URL}/extranet/activate/${activationToken}`,
-          expiresIn: '7 days',
-        });
-      } catch (emailError) {
-        console.error('Failed to send invitation email:', emailError);
-      }
-
-      return successResponse(res, { id: existingAccess.id }, 'Invitation resent');
-    }
-
-    // Create new access
-    const activationToken = crypto.randomBytes(32).toString('hex');
-    const tokenExpiresAt = new Date();
-    tokenExpiresAt.setDate(tokenExpiresAt.getDate() + 7);
-
-    const access = await prisma.clientAccess.create({
-      data: {
-        folderId,
-        email: email.trim().toLowerCase(),
-        activationToken,
-        tokenExpiresAt,
-      },
-    });
-
-    // Send invitation email
-    try {
-      await emailService.sendClientInvitation({
-        to: email,
-        clientName: folder.client?.companyName ||
-          `${folder.client?.firstName || ''} ${folder.client?.lastName || ''}`.trim() ||
-          'Client',
-        folderTitle: folder.title,
-        tenantName: folder.tenant.name,
-        activationLink: `${process.env.CLIENT_PORTAL_URL || process.env.FRONTEND_URL}/extranet/activate/${activationToken}`,
-        expiresIn: '7 days',
-      });
-    } catch (emailError) {
-      console.error('Failed to send invitation email:', emailError);
-    }
-
-    return successResponse(res, { id: access.id, email: access.email }, 'Invitation sent', 201);
+    return extranetAccess.sendInvitationResponse(res, outcome, { email: String(email).trim().toLowerCase(), folderId });
   } catch (error) {
     next(error);
   }
@@ -226,52 +165,25 @@ router.delete('/:id', async (req, res, next) => {
 });
 
 // Resend invitation
-router.post('/:id/resend', async (req, res, next) => {
+router.post('/:id/resend', extranetAccess.requireInviteRole, async (req, res, next) => {
   try {
     const access = await prisma.clientAccess.findFirst({
       where: {
         id: req.params.id,
-        folder: { tenantId: req.tenant.id },
+        folder: { tenantId: req.tenant.id, deletedAt: null },
       },
       include: {
-        folder: { include: { client: true, tenant: true } },
+        folder: { include: { client: true } },
       },
     });
 
     if (!access) throw new NotFoundError('Client access not found');
 
-    // Generate new token and reset account
-    const activationToken = crypto.randomBytes(32).toString('hex');
-    const tokenExpiresAt = new Date();
-    tokenExpiresAt.setDate(tokenExpiresAt.getDate() + 7);
-
-    await prisma.clientAccess.update({
-      where: { id: req.params.id },
-      data: {
-        activationToken,
-        tokenExpiresAt,
-        isActivated: false,
-        passwordHash: null,
-      },
+    // EXT-1 — un accès actif n'est plus réinitialisé : le client reçoit un rappel de connexion.
+    const outcome = await extranetAccess.inviteClient({
+      tenant: req.tenant, client: access.folder.client, folders: [access.folder], email: access.email, userId: req.user.id,
     });
-
-    // Send invitation email
-    try {
-      await emailService.sendClientInvitation({
-        to: access.email,
-        clientName: access.folder.client?.companyName ||
-          `${access.folder.client?.firstName || ''} ${access.folder.client?.lastName || ''}`.trim() ||
-          'Client',
-        folderTitle: access.folder.title,
-        tenantName: access.folder.tenant.name,
-        activationLink: `${process.env.CLIENT_PORTAL_URL || process.env.FRONTEND_URL}/extranet/activate/${activationToken}`,
-        expiresIn: '7 days',
-      });
-    } catch (emailError) {
-      console.error('Failed to send invitation email:', emailError);
-    }
-
-    return successResponse(res, null, 'Invitation resent');
+    return extranetAccess.sendInvitationResponse(res, outcome, { id: access.id, email: access.email });
   } catch (error) {
     next(error);
   }

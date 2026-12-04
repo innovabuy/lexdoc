@@ -39,16 +39,57 @@ export default function ExtranetFolderView() {
     }
   };
 
+  // EXT-1 — types consultables dans le navigateur (D17) ; les autres sont téléchargés.
+  const PREVIEWABLE = ['application/pdf', 'image/jpeg', 'image/png'];
+  const canPreview = (doc) => PREVIEWABLE.includes(doc.mimeType);
+
+  const errorMessage = async (err) => {
+    if (err?.response?.status === 401) {
+      localStorage.removeItem('extranet_token');
+      navigate('/extranet/login');
+      return null;
+    }
+    try {
+      const body = JSON.parse(await err.response.data.text());
+      return body?.error?.message || 'Le document n\'a pas pu être récupéré. Réessayez plus tard.';
+    } catch {
+      return 'Le document n\'a pas pu être récupéré. Réessayez plus tard.';
+    }
+  };
+
   const handleDownload = async (doc) => {
     setDownloading(doc.id);
     try {
-      const res = await extranetApi.downloadDocument(doc.id);
-      const data = res.data?.data || res.data;
-      if (data.url) {
-        window.open(data.url, '_blank');
-      }
-    } catch {
-      alert('Erreur lors du téléchargement');
+      const res = await extranetApi.fetchDocumentFile(doc.id, 'download');
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.originalName || doc.name || 'document';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      const msg = await errorMessage(err);
+      if (msg) alert(msg);
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const handlePreview = async (doc) => {
+    // Fenêtre ouverte AVANT l'appel réseau : sinon le navigateur la bloque comme fenêtre surgissante.
+    const win = window.open('', '_blank');
+    setDownloading(doc.id);
+    try {
+      const res = await extranetApi.fetchDocumentFile(doc.id, 'view');
+      const url = URL.createObjectURL(new Blob([res.data], { type: doc.mimeType }));
+      if (win) win.location.href = url; else window.location.href = url;
+      setTimeout(() => URL.revokeObjectURL(url), 300000);
+    } catch (err) {
+      if (win) win.close();
+      const msg = await errorMessage(err);
+      if (msg) alert(msg);
     } finally {
       setDownloading(null);
     }
@@ -123,6 +164,15 @@ export default function ExtranetFolderView() {
                 </span>
               </div>
               <span className="exf-row-date">{formatDate(doc.createdAt)}</span>
+              {canPreview(doc) && (
+                <button
+                  className="exf-download-btn"
+                  onClick={() => handlePreview(doc)}
+                  disabled={downloading === doc.id}
+                >
+                  Consulter
+                </button>
+              )}
               <button
                 className="exf-download-btn"
                 onClick={() => handleDownload(doc)}

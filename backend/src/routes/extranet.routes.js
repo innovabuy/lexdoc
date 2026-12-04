@@ -1,4 +1,5 @@
 const express = require('express');
+const { buildObjectKey, contentDisposition } = require('../utils/storage-names');
 const router = express.Router();
 const prisma = require('../config/database');
 const bcrypt = require('bcrypt');
@@ -16,7 +17,11 @@ const { sanitizeFilename } = require('../utils/helpers');
 // SECU-1 — plus de valeur de repli ('your-secret-key' permettait de forger un jeton client si la variable manquait) :
 // même source que le reste de l'application ; le serveur refuse de démarrer sans JWT_SECRET (config/required-secrets).
 const { JWT_SECRET } = require('../config/constants');
-const JWT_EXPIRES_IN = process.env.JWT_EXTRANET_EXPIRES_IN || '30d';
+// EXT-1 (D5) — session client : 7 jours par défaut (réglable par JWT_EXTRANET_EXPIRES_IN).
+const extranetCfg = require('../config/extranet');
+const extranetAccess = require('../services/extranet-access.service');
+const emailService = require('../services/email.service');
+const timeline = require('../services/timeline.service');
 
 // ----------------------------------------------------------------------------
 // SECU-1 — Session client extranet
@@ -35,9 +40,11 @@ function signClientToken(access) {
       tenantId: access.folder.tenantId,
       email: access.email,
       type: 'client',
+      // EXT-1 (D12) — version du mot de passe : tout changement de mot de passe invalide les sessions ouvertes.
+      pv: access.passwordVersion || 0,
     },
     JWT_SECRET,
-    { algorithm: 'HS256', expiresIn: JWT_EXPIRES_IN }
+    { algorithm: 'HS256', expiresIn: extranetCfg.sessionDuration() }
   );
 }
 
@@ -80,6 +87,10 @@ const authenticateClient = async (req, res, next) => {
     // L'accès doit appartenir au client ET au cabinet inscrits dans le jeton.
     if (access.folder.clientId !== decoded.clientId || access.folder.tenantId !== decoded.tenantId) {
       throw new UnauthorizedError('Access not found or not activated');
+    }
+    // EXT-1 (D12) — session ouverte avant un changement de mot de passe : refusée (jeton sans `pv` = version 0).
+    if ((decoded.pv || 0) !== (access.passwordVersion || 0)) {
+      throw new UnauthorizedError('Session expirée : veuillez vous reconnecter');
     }
 
     req.clientAccess = access;
@@ -147,50 +158,20 @@ router.post('/activate', async (req, res, next) => {
     if (!token || !password) {
       throw new BadRequestError('Token and password are required');
     }
+    const problem = extranetAccess.passwordProblem(password);
+    if (problem) throw new BadRequestError(problem);
 
-    if (password.length < 12) {
-      throw new BadRequestError('Le mot de passe doit contenir au moins 12 caractères');
-    }
-    if (!/[A-Z]/.test(password)) {
-      throw new BadRequestError('Le mot de passe doit contenir au moins une majuscule');
-    }
-    if (!/[a-z]/.test(password)) {
-      throw new BadRequestError('Le mot de passe doit contenir au moins une minuscule');
-    }
-    if (!/[0-9]/.test(password)) {
-      throw new BadRequestError('Le mot de passe doit contenir au moins un chiffre');
-    }
-
-    const access = await prisma.clientAccess.findFirst({
-      where: {
-        activationToken: token,
-        tokenExpiresAt: { gt: new Date() },
-        isActivated: false,
-      },
-      include: {
-        folder: { include: { client: true } },
-      },
-    });
-
+    // EXT-1 (D11) — recherche par le HACHÉ du jeton (le jeton en clair n'est plus stocké).
+    const access = await extranetAccess.findByActivationToken(String(token));
     if (!access) {
       throw new NotFoundError('Invalid or expired activation token');
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
+    const cleared = { passwordHash, isActivated: true, activationToken: null, activationTokenHash: null, tokenExpiresAt: null };
 
-    // Activate the primary access (the one matching the token)
-    await prisma.clientAccess.update({
-      where: { id: access.id },
-      data: {
-        passwordHash,
-        isActivated: true,
-        activationToken: null,
-        tokenExpiresAt: null,
-      },
-    });
-
-    // Also activate the other pending accesses of the SAME client in the SAME cabinet (multi-folder).
-    // SECU-1 : avant, tous les accès portant le même e-mail étaient activés, y compris dans un autre cabinet.
+    // Active l'accès du jeton puis les autres accès en attente du MÊME client dans le MÊME cabinet (multi-dossiers).
+    await prisma.clientAccess.update({ where: { id: access.id }, data: cleared });
     await prisma.clientAccess.updateMany({
       where: {
         email: access.email,
@@ -198,15 +179,20 @@ router.post('/activate', async (req, res, next) => {
         id: { not: access.id },
         folder: { tenantId: access.folder.tenantId, clientId: access.folder.clientId },
       },
-      data: {
-        passwordHash,
-        isActivated: true,
-        activationToken: null,
-        tokenExpiresAt: null,
-      },
+      data: cleared,
+    });
+    // Un seul mot de passe par client : il s'applique aussi à ses accès déjà actifs, dont la version est
+    // incrémentée ensemble (les sessions ouvertes avec l'ancien mot de passe deviennent invalides, D12).
+    await prisma.clientAccess.updateMany({
+      where: { email: access.email, isActivated: true, folder: { tenantId: access.folder.tenantId, clientId: access.folder.clientId } },
+      data: { passwordHash, passwordVersion: { increment: 1 } },
     });
 
-    // Log activation
+    // EXT-1 (point 6) — l'activation arrête les relances d'invitation.
+    if (access.folder.clientId) {
+      await extranetAccess.cancelInvitationReminders({ tenantId: access.folder.tenantId, clientId: access.folder.clientId });
+    }
+
     await prisma.clientAccessLog.create({
       data: {
         accessId: access.id,
@@ -215,9 +201,15 @@ router.post('/activate', async (req, res, next) => {
         userAgent: req.get('user-agent') || 'unknown',
       },
     });
+    await timeline.addEvent({
+      folderId: access.folderId,
+      type: 'extranet_active',
+      description: `Espace client activé par ${access.email}`,
+      metadata: { email: access.email, accessId: access.id },
+    });
 
-    // Generate JWT so client is logged in immediately
-    const jwtToken = signClientToken(access);
+    const fresh = await prisma.clientAccess.findUnique({ where: { id: access.id }, include: { folder: true } });
+    const jwtToken = signClientToken(fresh);
 
     const client = access.folder.client;
     return successResponse(res, {
@@ -319,34 +311,100 @@ router.post('/login', async (req, res, next) => {
 // Check token validity
 router.get('/verify-token/:token', async (req, res, next) => {
   try {
-    const access = await prisma.clientAccess.findFirst({
-      where: {
-        activationToken: req.params.token,
-        tokenExpiresAt: { gt: new Date() },
-        isActivated: false,
-      },
-      include: {
-        folder: {
-          include: {
-            client: true,
-            tenant: { select: { name: true, logo: true, primaryColor: true } },
-          },
-        },
-      },
-    });
+    const access = await extranetAccess.findByActivationToken(req.params.token);
 
     if (!access) {
       return res.status(404).json({ success: false, valid: false, error: { message: 'Invalid or expired token' } });
     }
 
+    const t = access.folder.tenant || {};
     return successResponse(res, {
       valid: true,
       email: access.email,
       folderTitle: access.folder.title,
       clientName: access.folder.client?.companyName ||
         `${access.folder.client?.firstName || ''} ${access.folder.client?.lastName || ''}`.trim(),
-      tenant: access.folder.tenant,
+      tenant: { name: t.name, logo: t.logo, primaryColor: t.primaryColor },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ----------------------------------------------------------------------------
+// EXT-1 (point 7) — Mot de passe oublié / réinitialisation (D4 : 30 min, usage unique, 3 demandes/heure/adresse)
+// ----------------------------------------------------------------------------
+const resetRequests = new Map(); // adresse → horodatages des demandes de la dernière heure (mémoire du processus)
+function resetAllowed(email) {
+  const now = Date.now();
+  const recent = (resetRequests.get(email) || []).filter((t) => now - t < 3600 * 1000);
+  if (recent.length >= extranetCfg.resetMaxPerHour()) { resetRequests.set(email, recent); return false; }
+  recent.push(now);
+  resetRequests.set(email, recent);
+  return true;
+}
+router._resetForgotLimiter = () => resetRequests.clear();
+
+const FORGOT_MESSAGE = 'Si cette adresse correspond à un espace client actif, un e-mail de réinitialisation vient d\'être envoyé. '
+  + 'Le lien est valable 30 minutes.';
+
+router.post('/forgot-password', async (req, res, next) => {
+  try {
+    const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+    // Réponse IDENTIQUE dans tous les cas : on ne révèle pas si l'adresse a un espace client.
+    const generic = () => res.status(200).json({ success: true, message: FORGOT_MESSAGE });
+    if (!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(email) || email.length > 320) return generic();
+    if (!resetAllowed(email)) return generic();
+
+    const accesses = await prisma.clientAccess.findMany({
+      where: { email, isActivated: true, passwordHash: { not: null }, folder: { deletedAt: null } },
+      include: { folder: { select: { tenantId: true, clientId: true } } },
+      orderBy: [{ lastLoginAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'asc' }],
+    });
+    // Un e-mail par client et par cabinet (une même adresse peut exister dans deux cabinets).
+    const seen = new Set();
+    for (const a of accesses) {
+      const key = `${a.folder.tenantId}|${a.folder.clientId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const token = extranetAccess.newToken();
+      const minutes = extranetCfg.resetValidityMinutes();
+      // eslint-disable-next-line no-await-in-loop
+      await prisma.clientAccess.update({
+        where: { id: a.id },
+        data: { resetTokenHash: extranetAccess.hashToken(token), resetTokenExpiresAt: new Date(Date.now() + minutes * 60000) },
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await emailService.sendPasswordReset({
+        tenantId: a.folder.tenantId, to: email, resetLink: `${extranetCfg.portalUrl()}/extranet/reset-password/${token}`, validityMinutes: minutes,
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await prisma.clientAccessLog.create({ data: { accessId: a.id, action: 'PASSWORD_RESET_REQUESTED', ipAddress: req.ip || 'unknown', userAgent: req.get('user-agent') || 'unknown' } });
+    }
+    return generic();
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/reset-password', async (req, res, next) => {
+  try {
+    const { token, password } = req.body || {};
+    if (!token || !password || typeof token !== 'string') throw new BadRequestError('Lien et mot de passe requis');
+    const problem = extranetAccess.passwordProblem(password);
+    if (problem) throw new BadRequestError(problem);
+
+    const access = await prisma.clientAccess.findFirst({
+      where: { resetTokenHash: extranetAccess.hashToken(token), resetTokenExpiresAt: { gt: new Date() }, isActivated: true, folder: { deletedAt: null } },
+      include: { folder: true },
+    });
+    if (!access) throw new BadRequestError('Lien invalide ou expiré : faites une nouvelle demande.');
+
+    // Usage unique : le jeton est effacé ; toutes les sessions ouvertes du client deviennent invalides (D12).
+    const passwordHash = await bcrypt.hash(password, 10);
+    await extranetAccess.setPasswordForClient({ access, passwordHash });
+    await prisma.clientAccessLog.create({ data: { accessId: access.id, action: 'PASSWORD_RESET', ipAddress: req.ip || 'unknown', userAgent: req.get('user-agent') || 'unknown' } });
+    return successResponse(res, { reset: true }, 'Mot de passe modifié : vous pouvez vous connecter.');
   } catch (error) {
     next(error);
   }
@@ -360,12 +418,6 @@ router.get('/verify-token/:token', async (req, res, next) => {
 router.get('/me', authenticateClient, async (req, res, next) => {
   try {
     const access = req.clientAccess;
-
-    // Récupérer les settings du tenant pour les features extranet
-    const tenantSettings = await prisma.tenantSettings.findUnique({
-      where: { tenantId: req.tenant.id },
-      select: { enableMessaging: true, enableAgenda: true },
-    });
 
     return successResponse(res, {
       id: access.id,
@@ -391,9 +443,10 @@ router.get('/me', authenticateClient, async (req, res, next) => {
         logo: access.folder.tenant.logo,
         primaryColor: access.folder.tenant.primaryColor,
       },
+      // EXT-1 (D13) — Messagerie et Agenda masqués : ces écrans n'existent pas côté client.
       features: {
-        enableMessaging: tenantSettings?.enableMessaging ?? true,
-        enableAgenda: tenantSettings?.enableAgenda ?? true,
+        enableMessaging: false,
+        enableAgenda: false,
       },
     });
   } catch (error) {
@@ -870,6 +923,30 @@ router.post('/me/profile/submit', authenticateClient, async (req, res, next) => 
 // ============================================================================
 
 // List all accessible folders for this client email
+// EXT-1 (point 7) — changement de mot de passe par le client connecté. Les autres sessions sont fermées (D12) ;
+// la session en cours reçoit un nouveau jeton.
+router.post('/me/change-password', authenticateClient, async (req, res, next) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword) throw new BadRequestError('Mot de passe actuel et nouveau mot de passe requis');
+    const access = req.clientAccess;
+    if (!access.passwordHash || !(await bcrypt.compare(String(currentPassword), access.passwordHash))) {
+      throw new BadRequestError('Mot de passe actuel incorrect');
+    }
+    const problem = extranetAccess.passwordProblem(newPassword);
+    if (problem) throw new BadRequestError(problem);
+    if (await bcrypt.compare(String(newPassword), access.passwordHash)) {
+      throw new BadRequestError('Le nouveau mot de passe doit être différent de l\'actuel');
+    }
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const fresh = await extranetAccess.setPasswordForClient({ access, passwordHash });
+    await prisma.clientAccessLog.create({ data: { accessId: access.id, action: 'PASSWORD_CHANGED', ipAddress: req.ip || 'unknown', userAgent: req.get('user-agent') || 'unknown' } });
+    return successResponse(res, { token: signClientToken(fresh) }, 'Mot de passe modifié.');
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/me/folders', authenticateClient, async (req, res, next) => {
   try {
     // SECU-1 : dossiers de CE client dans CE cabinet (identité tirée du jeton), pas « même e-mail ».
@@ -968,48 +1045,96 @@ router.get('/me/folders/:folderId/documents', authenticateClient, async (req, re
   }
 });
 
-// Download a document (must be visible extranet + client has access)
-router.get('/me/documents/:id/download', authenticateClient, async (req, res, next) => {
-  try {
-    // SECU-1 : document « visible extranet » d'un dossier de CE client dans CE cabinet, ouvert à l'extranet.
-    // Hors de ce périmètre : 404 (on ne révèle pas l'existence du document).
-    const { clientId, tenantId } = req.clientIdentity;
-    const document = await prisma.document.findFirst({
-      where: {
-        id: req.params.id,
+// ----------------------------------------------------------------------------
+// EXT-1 (point 1) — Téléchargement et aperçu : le fichier est DÉCHIFFRÉ et servi par le serveur.
+// Plus de lien MinIO (localhost, injoignable depuis le navigateur du client).
+// ----------------------------------------------------------------------------
+async function findClientDocument(req) {
+  // SECU-1 : document « visible extranet » d'un dossier de CE client dans CE cabinet, ouvert à l'extranet.
+  // Hors de ce périmètre : 404 (on ne révèle pas l'existence du document).
+  const { clientId, tenantId } = req.clientIdentity;
+  const document = await prisma.document.findFirst({
+    where: {
+      id: req.params.id,
+      tenantId,
+      visibleExtranet: true,
+      deletedAt: null,
+      folder: {
         tenantId,
-        visibleExtranet: true,
+        clientId,
         deletedAt: null,
-        folder: {
-          tenantId,
-          clientId,
-          deletedAt: null,
-          clientAccesses: { some: { isActivated: true } },
-        },
+        clientAccesses: { some: { isActivated: true } },
       },
-    });
+    },
+  });
+  if (!document) throw new NotFoundError('Document not found');
+  res_locals(req).extranetDocumentId = document.id;
+  return document;
+}
+function res_locals(req) { return req.res.locals; }
 
-    if (!document) throw new NotFoundError('Document not found');
-    res.locals.extranetDocumentId = document.id;
+async function readDocumentContent(document) {
+  if (document.isEncrypted && document.checksum) {
+    const parts = document.checksum.split('|');
+    if (parts.length === 3) {
+      const [, iv, authTag] = parts;
+      return storageService.downloadDecrypted(document.objectKey, iv, authTag);
+    }
+  }
+  return storageService.downloadFile(document.objectKey);
+}
 
-    const storageService = require('../services/storage.service');
-    const url = await storageService.generatePresignedUrl(document.objectKey);
 
-    // Log download
+async function serveClientDocument(req, res, next, mode) {
+  try {
+    const document = await findClientDocument(req);
+    const previewable = extranetCfg.previewMimeTypes().includes(document.mimeType);
+    if (mode === 'view' && !previewable) {
+      throw new BadRequestError('Ce type de document ne peut pas être affiché : téléchargez-le.');
+    }
+
+    let content;
+    try {
+      content = await readDocumentContent(document);
+    } catch (e) {
+      const logger = require('../config/logger');
+      logger.error('Extranet : lecture du document impossible', { documentId: document.id, error: e.message });
+      return res.status(503).json({ success: false, error: { code: 'DOCUMENT_UNAVAILABLE', message: 'Document momentanément indisponible. Réessayez plus tard ou contactez le cabinet.' } });
+    }
+
     await prisma.clientAccessLog.create({
       data: {
         accessId: req.clientAccess.id,
-        action: `DOCUMENT_DOWNLOAD:${document.id}`,
+        action: `${mode === 'view' ? 'DOCUMENT_VIEW' : 'DOCUMENT_DOWNLOAD'}:${document.id}`,
         ipAddress: req.ip || 'unknown',
         userAgent: req.get('user-agent') || 'unknown',
       },
     });
+    // EXT-1 (point 3) — historique du dossier côté cabinet.
+    await timeline.addEvent({
+      folderId: document.folderId,
+      documentId: document.id,
+      type: mode === 'view' ? 'extranet_document_consulte' : 'extranet_document_telecharge',
+      description: `${mode === 'view' ? 'Consulté' : 'Téléchargé'} par le client sur l'extranet : ${document.name || document.originalName}`,
+      metadata: { email: req.clientAccess.email, accessId: req.clientAccess.id },
+    }).catch(() => {});
 
-    return successResponse(res, { url, filename: document.originalName });
+    res.setHeader('Content-Type', mode === 'view' ? document.mimeType : (document.mimeType || 'application/octet-stream'));
+    res.setHeader('Content-Disposition', contentDisposition(mode === 'view' ? 'inline' : 'attachment', document.originalName || document.name));
+    res.setHeader('Content-Length', content.length);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (mode === 'view') res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
+    return res.send(content);
   } catch (error) {
-    next(error);
+    return next(error);
   }
-});
+}
+
+// Download a document (must be visible extranet + client has access)
+router.get('/me/documents/:id/download', authenticateClient, (req, res, next) => serveClientDocument(req, res, next, 'download'));
+// EXT-1 (D17) — aperçu dans le navigateur (PDF, images) ; les autres types sont téléchargés.
+router.get('/me/documents/:id/view', authenticateClient, (req, res, next) => serveClientDocument(req, res, next, 'view'));
 
 // ============================================================================
 // ADMIN ROUTES (cabinet auth, not client auth)
@@ -1182,10 +1307,9 @@ router.post('/client-form', authenticateClient, async (req, res, next) => {
 
         const docName = `Fiche de renseignements - ${clientFullName} - ${dateStr}`;
         const filename = sanitizeFilename(`${docName}.pdf`);
-        const objectKey = `${tenantId}/documents/${Date.now()}-${filename}`;
+        const objectKey = buildObjectKey(tenantId, 'documents', filename);
 
         const uploaded = await storageService.uploadFile(pdfBuffer, objectKey, {
-          originalName: filename,
           mimeType: 'application/pdf',
         }, true);
 

@@ -1,5 +1,6 @@
 import { useState, useEffect, useContext } from 'react';
 import { AuthContext } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -26,6 +27,7 @@ export default function DocumentRequests({ folderId }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [sendingReminder, setSendingReminder] = useState(null);
+  const toast = useToast();
 
   const emptyForm = {
     title: '',
@@ -156,10 +158,15 @@ export default function DocumentRequests({ folderId }) {
   const handleRemind = async (request) => {
     setSendingReminder(request.id);
     try {
-      await fetch(`${API_URL}/document-requests/${request.id}/remind`, {
+      const res = await fetch(`${API_URL}/document-requests/${request.id}/remind`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
+      // EXT-1 — résultat réel de l'e-mail de relance.
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.warning) toast.warning(body.message, 8000);
+      else if (res.ok) toast.success(body.message || 'Relance envoyée');
+      else toast.error(body?.error?.message || 'La relance n\'a pas pu être envoyée');
       fetchRequests();
     } catch (err) {
       console.error('Error sending reminder:', err);

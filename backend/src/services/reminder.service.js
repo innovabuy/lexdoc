@@ -11,6 +11,8 @@ class ReminderService {
 
     const reminders = await prisma.clientReminder.findMany({
       where: {
+        // EXT-1 — limité aux relances de fiche : les relances d'invitation extranet sont traitées par jobs/extranet.job.js.
+        type: 'profile_completion',
         status: 'pending',
         scheduledAt: { lte: now },
       },
@@ -54,6 +56,7 @@ class ReminderService {
 
         try {
           await emailService.sendDocumentRequestReminder({
+            tenantId: reminder.tenantId,
             to: client.email,
             clientName,
             requestTitle: 'Compléter votre fiche d\'informations',

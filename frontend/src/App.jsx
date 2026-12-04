@@ -50,6 +50,9 @@ const ExtranetProfileWizard = lazy(() => import('./pages/extranet/ExtranetProfil
 const ExtranetFolderView = lazy(() => import('./pages/extranet/ExtranetFolderView'));
 const ExtranetFormPage = lazy(() => import('./pages/extranet/ExtranetFormPage'));
 const ClientFormExtranet = lazy(() => import('./pages/extranet/ClientFormExtranet'));
+const ExtranetForgotPassword = lazy(() => import('./pages/extranet/ExtranetForgotPassword'));
+const ExtranetResetPassword = lazy(() => import('./pages/extranet/ExtranetResetPassword'));
+const ExtranetChangePassword = lazy(() => import('./pages/extranet/ExtranetChangePassword'));
 
 function PageLoader() {
   return (
@@ -152,6 +155,8 @@ export default function App() {
               <Route path="/extranet/login" element={<ExtranetLogin />} />
               <Route path="/extranet/activate/:token" element={<ExtranetActivate />} />
               <Route path="/extranet/form/:token" element={<ExtranetFormPage />} />
+              <Route path="/extranet/forgot-password" element={<ExtranetForgotPassword />} />
+              <Route path="/extranet/reset-password/:token" element={<ExtranetResetPassword />} />
 
               {/* Protected extranet routes with ExtranetLayout */}
               <Route element={<ExtranetPrivateRoute><ExtranetLayout /></ExtranetPrivateRoute>}>
@@ -159,6 +164,7 @@ export default function App() {
                 <Route path="/extranet/profile" element={<ExtranetProfileWizard />} />
                 <Route path="/extranet/folders/:folderId" element={<ExtranetFolderView />} />
                 <Route path="/extranet/client-form" element={<ClientFormExtranet />} />
+                <Route path="/extranet/password" element={<ExtranetChangePassword />} />
               </Route>
 
               {/* Catch-all redirect */}

@@ -190,93 +190,43 @@ class NotificationService {
    * Send notification email
    */
   async sendNotificationEmail(notification) {
-    try {
-      const html = this.generateEmailHtml(notification);
-
-      await emailService.transporter.sendMail({
-        from: process.env.SMTP_FROM || 'noreply@lexdoc.fr',
-        to: notification.user.email,
-        subject: notification.title,
-        html,
-      });
-
-      // Log email sent
+    // EXT-1 — porte d'envoi unique (Scaleway uniquement, journalisée dans email_logs ; désactivée tant que
+    // la configuration n'est pas validée). Plus d'envoi direct par un autre transport.
+    const html = this.generateEmailHtml(notification);
+    const result = await emailService.deliver({
+      tenantId: notification.tenantId,
+      to: notification.user.email,
+      subject: notification.title,
+      html,
+      template: 'notification',
+      notificationId: notification.id,
+    });
+    if (result.status === 'sent') {
       await prisma.notification.update({
         where: { id: notification.id },
         data: { emailSent: true, emailSentAt: new Date() },
       });
-
-      await prisma.emailLog.create({
-        data: {
-          to: notification.user.email,
-          subject: notification.title,
-          template: 'notification',
-          status: 'SENT',
-          notificationId: notification.id,
-          tenantId: notification.tenantId,
-        },
-      });
-    } catch (error) {
-      logger.error('Error sending notification email:', error);
-
-      await prisma.emailLog.create({
-        data: {
-          to: notification.user.email,
-          subject: notification.title,
-          template: 'notification',
-          status: 'FAILED',
-          errorMessage: error.message,
-          notificationId: notification.id,
-          tenantId: notification.tenantId,
-        },
-      });
     }
+    return result;
   }
 
   /**
    * Generate HTML for notification email
    */
   generateEmailHtml(notification) {
-    const linkHtml = notification.link
-      ? `<p style="text-align: center; margin-top: 20px;">
-          <a href="${notification.link}" style="display: inline-block; background: #0066ff; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px;">
-            Voir les details
-          </a>
-        </p>`
-      : '';
-
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <style>
-          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-          .header { background: #0066ff; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-          .content { background: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px; }
-          .footer { text-align: center; color: #666; font-size: 12px; margin-top: 20px; padding-top: 20px; border-top: 1px solid #eee; }
-        </style>
-      </head>
-      <body>
-        <div class="container">
-          <div class="header">
-            <h1>LexDoc</h1>
-          </div>
-          <div class="content">
-            <h2>${notification.title}</h2>
-            <p>${notification.message}</p>
-            ${linkHtml}
-          </div>
-          <div class="footer">
-            <p>Cet email a ete envoye automatiquement via LexDoc.</p>
-            <p><a href="#">Gerer mes preferences de notification</a></p>
-          </div>
-        </div>
-      </body>
-      </html>
-    `;
+    // EXT-1 — mise en page commune, toutes les valeurs échappées (titre et message peuvent contenir des noms).
+    const { layout } = require('./email-templates');
+    const url = notification.link && /^https?:\/\//i.test(notification.link)
+      ? notification.link
+      : (notification.link ? `${(process.env.FRONTEND_URL || '').replace(/\/+$/, '')}${notification.link}` : null);
+    return layout({ cabinet: 'LexDoc', blocks: [
+      notification.title || '',
+      notification.message || '',
+      ...(url ? [{ button: { label: 'Voir les détails', url } }] : []),
+      'Cet e-mail a été envoyé automatiquement par LexDoc.',
+    ] }).html;
   }
+
 
   // ============================================================================
   // NOTIFICATION HELPERS FOR SPECIFIC EVENTS

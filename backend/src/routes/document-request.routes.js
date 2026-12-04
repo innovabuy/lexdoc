@@ -383,32 +383,35 @@ router.post('/:id/remind', async (req, res, next) => {
       },
     });
 
-    // Send email reminder to client
-    try {
-      const folder = existing.folder;
-      const client = folder?.client;
-      if (client?.email) {
-        const emailService = require('../services/email.service');
-        await emailService.sendDocumentRequestReminder({
-          to: client.email,
-          clientName: client.companyName || `${client.firstName || ''} ${client.lastName || ''}`.trim(),
-          requestTitle: existing.title,
-          folderTitle: folder.title,
-          dueDate: existing.dueDate ? new Date(existing.dueDate).toLocaleDateString('fr-FR') : null,
-          reminderCount: request.reminderCount,
-          tenantName: req.tenant.name,
-        });
-      }
-    } catch (emailErr) {
-      logger.warn('Failed to send document request reminder email', { error: emailErr.message });
+    // Send email reminder to client — EXT-1 : porte d'envoi unique, résultat réel renvoyé à l'écran.
+    const folder = existing.folder;
+    const client = folder?.client;
+    let mail = { status: 'failed', message: 'le client n\'a pas d\'adresse e-mail' };
+    if (client?.email) {
+      const emailService = require('../services/email.service');
+      const { clientSalutation } = require('../services/email-templates');
+      mail = await emailService.sendDocumentRequestReminder({
+        tenantId: req.tenant.id,
+        to: client.email,
+        clientName: clientSalutation(client),
+        requestTitle: existing.title,
+        folderTitle: folder.title,
+        dueDate: existing.dueDate ? new Date(existing.dueDate).toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' }) : null,
+      });
     }
 
-    logger.info('Document request reminder sent', {
-      requestId: request.id,
-      reminderCount: request.reminderCount,
-    });
+    logger.info('Document request reminder', { requestId: request.id, reminderCount: request.reminderCount, emailStatus: mail.status });
 
-    return successResponse(res, request, 'Reminder sent');
+    const message = {
+      sent: 'Relance envoyée',
+      disabled: 'Relance enregistrée, e-mail non envoyé : l\'envoi d\'e-mails n\'est pas encore configuré.',
+      failed: `Relance enregistrée, mais l'e-mail n'a pas pu être envoyé (${mail.message}).`,
+    }[mail.status];
+    if (mail.status === 'failed') {
+      return res.status(502).json({ success: false, error: { code: 'REMINDER_EMAIL_FAILED', message }, data: { ...request, emailStatus: mail.status } });
+    }
+    return res.status(200).json({ success: true, message, warning: mail.status === 'disabled', data: { ...request, emailStatus: mail.status } });
+
   } catch (error) {
     next(error);
   }

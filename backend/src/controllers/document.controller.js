@@ -1,4 +1,5 @@
 const prisma = require('../config/database');
+const { buildObjectKey, contentDisposition, decodeUploadName } = require('../utils/storage-names');
 const storageService = require('../services/storage.service');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { NotFoundError, BadRequestError } = require('../utils/errors');
@@ -88,6 +89,8 @@ const create = async (req, res, next) => {
     if (!file) {
       throw new BadRequestError('File is required');
     }
+    // EXT-1 (B) — nom d'origine exact (accents, emoji…) : busboy le décode en latin1 par défaut.
+    file.originalname = decodeUploadName(file.originalname);
 
     // GO-LIVE-6 B1 — rejet par le CONTENU (magic number), pas par l'extension/mimetype.
     const check = assertAllowedUpload(file.buffer);
@@ -133,11 +136,11 @@ const create = async (req, res, next) => {
     }
 
     // Generate object key
-    const objectKey = `${req.tenant.id}/documents/${Date.now()}-${sanitizeFilename(file.originalname)}`;
+    // EXT-1 (B) — clé de stockage = identifiant unique + extension ASCII ; le nom d'origine reste en base.
+    const objectKey = buildObjectKey(req.tenant.id, 'documents', file.originalname);
 
     // Upload with encryption
     const uploaded = await storageService.uploadFile(file.buffer, objectKey, {
-      originalName: file.originalname,
       mimeType: file.mimetype,
     }, true);
 
@@ -323,7 +326,7 @@ const preview = async (req, res, next) => {
 
     // Set headers for inline display
     res.setHeader('Content-Type', document.mimeType);
-    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(document.originalName)}"`);
+    res.setHeader('Content-Disposition', contentDisposition('inline', document.originalName || document.name));
     res.setHeader('Content-Length', fileBuffer.length);
     res.setHeader('Cache-Control', 'private, max-age=3600');
     return res.send(fileBuffer);
@@ -382,7 +385,7 @@ const download = async (req, res, next) => {
 
     // Set headers and send file
     res.setHeader('Content-Type', document.mimeType);
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(document.originalName)}"`);
+    res.setHeader('Content-Disposition', contentDisposition('attachment', document.originalName || document.name));
     res.setHeader('Content-Length', fileBuffer.length);
     return res.send(fileBuffer);
   } catch (error) {
@@ -468,6 +471,7 @@ const uploadVersion = async (req, res, next) => {
     if (!file) {
       throw new BadRequestError('File is required');
     }
+    file.originalname = decodeUploadName(file.originalname); // EXT-1 (B)
 
     // GO-LIVE-6 B1 — même contrôle de contenu pour les nouvelles versions.
     const check = assertAllowedUpload(file.buffer);
@@ -502,9 +506,8 @@ const uploadVersion = async (req, res, next) => {
     const nextVersion = (maxVersion._max.version || 1) + 1;
 
     // Upload new file with encryption
-    const objectKey = `${req.tenant.id}/documents/${Date.now()}-v${nextVersion}-${sanitizeFilename(file.originalname)}`;
+    const objectKey = buildObjectKey(req.tenant.id, 'documents', file.originalname, { version: nextVersion });
     const uploaded = await storageService.uploadFile(file.buffer, objectKey, {
-      originalName: file.originalname,
       mimeType: file.mimetype,
       version: nextVersion.toString(),
     }, true);
@@ -862,7 +865,14 @@ const toggleExtranet = async (req, res, next) => {
 
     const updated = await prisma.document.update({
       where: { id },
-      data: { visibleExtranet: visible !== undefined ? !!visible : !document.visibleExtranet },
+      // EXT-1 (point 2) — partage : date mémorisée pour l'e-mail regroupé au client (D8) ; retrait : plus d'e-mail.
+      data: (() => {
+        const next = visible !== undefined ? !!visible : !document.visibleExtranet;
+        if (next === document.visibleExtranet) return { visibleExtranet: next };
+        return next
+          ? { visibleExtranet: true, extranetSharedAt: new Date(), extranetNotifiedAt: null }
+          : { visibleExtranet: false, extranetSharedAt: null, extranetNotifiedAt: null };
+      })(),
       select: {
         id: true,
         name: true,
@@ -880,6 +890,16 @@ const toggleExtranet = async (req, res, next) => {
         metadata: { visibleExtranet: updated.visibleExtranet },
       },
     });
+
+    if (updated.visibleExtranet !== document.visibleExtranet) {
+      await require('../services/timeline.service').addEvent({
+        folderId: document.folderId,
+        documentId: document.id,
+        type: updated.visibleExtranet ? 'extranet_document_partage' : 'extranet_document_retire',
+        description: `${updated.visibleExtranet ? 'Partagé avec le client sur l\'extranet' : 'Retiré de l\'extranet'} : ${document.name || document.originalName}`,
+        userId: req.user.id,
+      }).catch(() => {});
+    }
 
     return successResponse(res, updated, 'Extranet visibility updated');
   } catch (error) {

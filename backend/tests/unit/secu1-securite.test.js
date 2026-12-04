@@ -77,6 +77,7 @@ const mockDb = {
     updateMany: async ({ where }) => { mockState.updateManyWhere = where; return { count: 0 }; },
   },
   clientAccessLog: { create: async ({ data }) => { mockState.logs.push(data); return data; } },
+  clientReminder: { updateMany: async () => ({ count: 0 }) }, // EXT-1 : arrêt des relances à l'activation
   document: {
     findFirst: async ({ where }) => Object.values(mockData.documents).find((d) => mockMatch('document', d, where)) || null,
     findMany: async ({ where }) => Object.values(mockData.documents).filter((d) => mockMatch('document', d, where)).map((d) => ({ ...d, signatures: [] })),
@@ -93,7 +94,7 @@ jest.mock('../../src/config/database', () => mockDb);
 jest.mock('../../src/services/storage.service', () => ({ generatePresignedUrl: async (k) => `https://stockage.test/${k}`, downloadFile: async () => Buffer.from('x') }));
 jest.mock('../../src/services/notification.service', () => ({}));
 jest.mock('../../src/services/html-to-pdf.service', () => ({}));
-jest.mock('../../src/services/timeline.service', () => ({ record: async () => {} }));
+jest.mock('../../src/services/timeline.service', () => ({ record: async () => {}, addEvent: async () => null })); // EXT-1 : historique du dossier
 const mockDocusignCalls = [];
 jest.mock('../../src/services/docusign.service', () => ({
   getAuthorizationUrl: (state) => `https://account-d.docusign.com/oauth/auth?state=${encodeURIComponent(state)}`,
@@ -225,7 +226,8 @@ describe('SECU-1 · extranet — tests d\'attaque sur les documents', () => {
   test('document partagé de son dossier → 200', async () => {
     const res = await dl('D1');
     expect(res.status).toBe(200);
-    expect(res.body.data.filename).toBe('d1.pdf');
+    // EXT-1 : le fichier est servi par le serveur (plus de lien MinIO), en pièce jointe, sous son nom d'origine.
+    expect(res.headers['content-disposition']).toContain('attachment; filename="d1.pdf"');
   });
   test('document NON partagé de son propre dossier → 404', async () => { expect((await dl('D1H')).status).toBe(404); });
   test('document partagé mais supprimé → 404', async () => { expect((await dl('D1DEL')).status).toBe(404); });

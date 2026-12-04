@@ -85,6 +85,9 @@ export default function ExtranetLogin() {
         </form>
 
         <p className="exa-footer-text">
+          <Link to="/extranet/forgot-password">Mot de passe oublié ?</Link>
+        </p>
+        <p className="exa-footer-text">
           Première visite ? Cliquez sur le lien dans l'email d'invitation.
         </p>
       </div>

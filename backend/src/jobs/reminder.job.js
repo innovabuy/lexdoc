@@ -197,7 +197,9 @@ class ReminderJob {
         // Send email first
         let emailSent = false;
         try {
-          await emailService.sendTrackingReminder({
+          // EXT-1 — porte d'envoi unique : « envoyé » seulement si l'e-mail est réellement parti.
+          const mail = await emailService.sendTrackingReminder({
+            tenantId: document.tenantId,
             recipientEmail,
             recipientName,
             documentName: document.name,
@@ -207,7 +209,8 @@ class ReminderJob {
             reminderNumber,
             tenantName: document.tenant?.name || 'Votre cabinet',
           });
-          emailSent = true;
+          emailSent = mail.status === 'sent';
+          if (!emailSent) throw new Error(`e-mail non envoyé (${mail.message})`);
           logger.info(`Reminder email sent to ${recipientEmail} for document ${document.id}`);
         } catch (emailError) {
           logger.error('Failed to send tracking reminder email', {
@@ -271,11 +274,13 @@ class ReminderJob {
 
   async sendReminderEmail(signature) {
     try {
-      await emailService.sendSignatureReminder(
+      const mail = await emailService.sendSignatureReminder(
         signature,
         signature.document,
-        signature.reminders.length + 1
+        signature.reminders.length + 1,
+        { tenantId: signature.document && signature.document.tenantId },
       );
+      if (mail.status !== 'sent') throw new Error(`e-mail non envoyé (${mail.message})`);
       logger.info(`Reminder email sent to ${signature.signerEmail}`);
     } catch (error) {
       logger.error(`Failed to send reminder email to ${signature.signerEmail}`, { error: error.message });
