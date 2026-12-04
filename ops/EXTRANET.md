@@ -1,4 +1,4 @@
-# EXTRANET — Lot EXT-1 « utilisable » (points 1 à 8)
+# EXTRANET — Lots EXT-1 « utilisable » (points 1 à 8) et EXT-2 « transmettre » (points 9 à 11)
 
 Date : 2026-12-04. Les rapports détaillés (hors dépôt) sont dans `/root/recette-docs/` :
 
@@ -126,7 +126,7 @@ En corrigeant, un second défaut est apparu. Multer/busboy décodait le nom reç
 |---|---|
 | D4 | Lien de réinitialisation : 30 min, usage unique, 3 demandes par heure et par adresse |
 | D5 | Session client de 7 jours, déconnexion après un changement de mot de passe |
-| D7 | 30 dépôts par jour (lot EXT-2) |
+| D7 | 30 dépôts par jour et par client, heure de Paris (`EXTRANET_UPLOAD_DAILY_QUOTA=30`) |
 | D11 | Jetons hachés. Les liens en clair émis avant EXT-1 ne sont plus acceptés : ils étaient **tous expirés**. |
 | D12 | Version du mot de passe dans le jeton |
 | D14 | Voir § 5 |
@@ -139,13 +139,13 @@ Les valeurs ci-dessous sont appliquées par défaut. Elles se modifient **sans r
 |---|---|---|
 | D2 — qui peut inviter | ADMIN et LAWYER (un ASSISTANT reçoit 403) | `EXTRANET_INVITE_ROLES=ADMIN,LAWYER` |
 | D3 — validité du lien d'invitation | 7 jours, renouvelé à chaque relance | `EXTRANET_INVITE_VALIDITY_DAYS=7` |
-| D6 — taille d'un dépôt client | 20 Mo (lot EXT-2) | — |
+| D6 — taille d'un dépôt client | 20 Mo par fichier (le cabinet garde 50 Mo) ; PDF, JPEG, PNG, HEIC, Word, ODT | `EXTRANET_UPLOAD_MAX_MB=20` (types : code) |
 | D8 — e-mail regroupé de partage | 15 min après le dernier partage du dossier | `EXTRANET_SHARE_EMAIL_DELAY_MIN=15` |
-| D9 — alerte de dépôt | Créateur du dossier et administrateurs (lot EXT-2) | — |
+| D9 — alerte de dépôt | Créateur du dossier et administrateurs actifs ; cloche et e-mail | Code |
 | D10 — relances | J+3/J+7/J+14 (3 au plus), lundi au vendredi, 9 h–18 h, heure de Paris | `EXTRANET_REMINDER_DAYS=3,7,14`, `EXTRANET_REMINDER_WEEKDAYS=1,2,3,4,5`, `EXTRANET_REMINDER_HOURS=9-18` |
 | D13 — Messagerie et Agenda | Masqués : ces écrans n'existent pas | Code |
 | D15 — 13 accès expirés de février | Laissés tels quels : ils ne permettent aucune connexion | — |
-| D16 — e-mail au client après son dépôt | Non (lot EXT-2) | — |
+| D16 — e-mail au client après son dépôt | Non : confirmation à l'écran seulement | Code |
 | D17 — aperçu | PDF, JPEG et PNG dans le navigateur ; les autres types sont téléchargés | `EXTRANET_PREVIEW_MIME=application/pdf,image/jpeg,image/png` |
 
 Autres réglages :
@@ -214,6 +214,91 @@ Détail des contrôles réels :
 
 Le passage réel de la tâche planifiée est dans `live-ext1-cron.txt`. Les deux arrêts précédents sont dans `passage-1-arret/` et `passage-2-arret/`.
 
+## 6 bis. EXT-2 — Le client transmet des pièces (points 9 à 11)
+
+### Ce que fait EXT-2
+
+**Côté client (page d'un dossier de l'extranet) :**
+- « Pièces demandées par le cabinet » : les demandes en attente, avec un bouton « Répondre » ;
+- « Transmettre une pièce au cabinet » : dépôt libre, avec un message facultatif ; sur téléphone, le client peut prendre une photo ;
+- « Pièces que vous avez transmises » : nom, taille, date ;
+- les refus sont expliqués à l'écran : type, taille, limite du jour.
+
+**Côté cabinet :**
+- fiche dossier, nouvel onglet **« Demandes »** : créer, relancer, clôturer (composant existant `DocumentRequests`) ;
+- les pièces du client sont marquées **« Client »** et « déposé par le client » dans l'onglet Documents ;
+- menu « Suivi » : entrée **« Accès clients »** (`/settings/client-access`) ;
+- alerte : **cloche + e-mail** (D9).
+
+### Contrôles du dépôt client (`services/extranet-deposit.service.js`)
+
+| Contrôle | Règle | Refus |
+|---|---|---|
+| Périmètre | Dossier de CE client dans CE cabinet, avec un accès extranet **activé** ; une demande doit appartenir à un tel dossier | **404** (rien n'est révélé) |
+| Type réel | Signature du contenu + extension cohérente (`utils/file-type.js` → `checkClientUpload`) ; le type MIME enregistré est déduit du contenu | **415**, message listant les formats |
+| Taille D6 | 20 Mo par fichier, contrôlée par l'application | **413**, « Fichier trop volumineux : 20 Mo au maximum par fichier. » |
+| Au-delà de 50 Mo | Refusé par nginx (`client_max_body_size 50M`) | **413** (page nginx) ; l'écran affiche le message 20 Mo |
+| Quota D7 | 30 fichiers par jour et par client, tous dossiers du cabinet, minuit heure de Paris ; les refus ne comptent pas | **429**, message clair |
+| Demande déjà traitée | Une seule réponse par demande | **409** |
+| Sans fichier, plusieurs fichiers | — | **400** |
+| Stockage | Chiffré AES-256-GCM comme le cabinet ; clé = identifiant + extension ASCII ; nom d'origine exact en base | — |
+
+- Le type **HEIC** est accepté pour le client seulement : la liste du cabinet est inchangée.
+- La pièce déposée n'est **pas partagée** sur l'extranet : le cabinet décide.
+- `createdById` (obligatoire, utilisateur du cabinet) = le **créateur du dossier**. L'auteur réel est l'accès du client (`uploadedByClientAccessId`).
+- Chaque dépôt est tracé :
+  - journal d'audit `DOCUMENT_UPLOADED_BY_CLIENT` ;
+  - historique du dossier `extranet_depot_client` / `extranet_reponse_demande` ;
+  - journal d'accès du client `API_REQUEST POST … 201 doc=…`.
+- Une réponse à une demande passe la demande à **COMPLETED**, avec le document lié et la note du client.
+
+### Alerte au cabinet (D9)
+
+- **Destinataires** : le créateur du dossier, plus les administrateurs **actifs** du cabinet, sans doublon. Personne d'un autre cabinet.
+- **Cloche** : `DOCUMENT_UPLOADED`, ou `DOCUMENT_REQUEST_FULFILLED` pour une réponse ; lien `/dossiers/<id>`.
+- **E-mail** : modèle 4.5 « alerte de dépôt », par la porte d'envoi unique d'EXT-1.
+  - Tant que l'envoi n'est pas configuré, il est journalisé `DISABLED` / « non envoyé ».
+  - La préférence « e-mails documents » de chaque utilisateur est respectée.
+- Une alerte en échec **n'annule jamais** le dépôt.
+
+### Migration n° 2 (additive)
+
+Migration `20261204171500_ext2_depot_client`, appliquée selon cette procédure :
+1. `pg_dump` `/opt/backups/lexdoc/pre-ext2_20261204_171210.dump` (mode 600, 42 tables de données) ;
+2. `migrate diff`, puis inspection ;
+3. `migrate deploy`.
+
+Le diff ne contenait que les ajouts suivants, sans dérive du schéma :
+
+| Table | Ajout |
+|---|---|
+| `documents` | `uploadedByClientAccessId` (nullable, clé étrangère vers `client_accesses`, `ON DELETE SET NULL`) ; index (`uploadedByClientAccessId`, `createdAt`) pour le quota |
+
+Au déploiement : 0 ligne modifiée sur 447 documents.
+
+### Contrôles EXT-2
+
+| Contrôle | Résultat |
+|---|---|
+| Tests back (`npx jest --runInBand`) | **535/535**, dont 44 dans `tests/unit/ext2-depot-client.test.js` |
+| Tests front (`npx vitest run`) | 82/98 : les 16 échecs préexistants (Layout, Folders, Login) sont identiques à HEAD ; les 8 tests de `ExtranetTransmit.test.jsx` passent |
+| Non-régression EXT-1, après déploiement | **69/69** (`non-regression-ext1/live-ext1.txt`) |
+| Contrôles réels EXT-2 (`live-ext2.txt`) | **44/44**, tenants RECETTE et `RECETTE-SECU1-Cabinet B`, adresses `.invalid` |
+
+Les contrôles réels couvrent les cas suivants :
+- dépôt chiffré, avec un contenu identique au téléchargement par le cabinet ;
+- alertes au bon cabinet seulement ;
+- réponse à une demande ;
+- attaques : autre client, autre cabinet, dossier sans accès activé, demandes d'autres dossiers, `.exe` renommé, 25 Mo et 60 Mo, 31e fichier du jour ;
+- aucune réponse 5xx ;
+- aucun e-mail parti ;
+- Pragma Vox intact.
+
+### Hors périmètre, à décider
+
+- La **création** d'une demande par le cabinet n'envoie pas d'e-mail au client : il la voit dans son espace, et le cabinet peut le relancer par e-mail avec « Relancer ». Ce comportement est préexistant.
+- Pas d'analyse antivirus des pièces : le contrôle porte sur le type réel et la taille.
+
 ## 7. Points connus
 
 - **Défaut antérieur, hors EXT-1.** `routes/webhook.routes.js` appelle `uploadFile` avec ses arguments dans le mauvais ordre : le document signé DocuSign n'est jamais stocké. C'est un point connu de l'inventaire, à traiter dans le lot DocuSign.
@@ -222,8 +307,8 @@ Le passage réel de la tâche planifiée est dans `live-ext1-cron.txt`. Les deux
 
 ## Retour arrière
 
-1. `git revert` du commit.
-2. Rebuild du front, ou restauration de `/root/dist.bak-ext1-…`.
+1. `git revert` du commit (EXT-2, puis EXT-1 si nécessaire).
+2. Rebuild du front, ou restauration de `/root/dist.bak-ext2-20261204_171932` (EXT-2) ou de `/root/dist.bak-ext1-…` (EXT-1).
 3. `pm2 restart lexdoc-api`.
 
-La migration est additive : les colonnes peuvent rester en place. Les sauvegardes hors dépôt sont les fichiers `*.bak-ext1-20261204_155934`, à côté de chaque fichier modifié.
+La migration est additive : les colonnes peuvent rester en place. Les sauvegardes hors dépôt sont les fichiers `*.bak-ext1-20261204_155934` (EXT-1) et `*.bak-ext2-20261204_171139` (EXT-2), à côté de chaque fichier modifié. La colonne d'EXT-2 est nullable et peut rester en place.

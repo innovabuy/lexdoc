@@ -1136,6 +1136,97 @@ router.get('/me/documents/:id/download', authenticateClient, (req, res, next) =>
 // EXT-1 (D17) — aperçu dans le navigateur (PDF, images) ; les autres types sont téléchargés.
 router.get('/me/documents/:id/view', authenticateClient, (req, res, next) => serveClientDocument(req, res, next, 'view'));
 
+// ----------------------------------------------------------------------------
+// EXT-2 (points 9 et 11) — Le client TRANSMET des pièces : dépôt libre ou réponse à une demande du cabinet.
+// Contrôles (type réel, D6, D7, chiffrement, périmètre) : services/extranet-deposit.service.js.
+// ----------------------------------------------------------------------------
+const multer = require('multer');
+const extranetDeposit = require('../services/extranet-deposit.service');
+
+/** Réception d'UN fichier en mémoire, limitée à D6 ; dépassement → 413 avec un message clair (jamais 500). */
+function receiveClientFile(req, res, next) {
+  const maxMb = extranetCfg.clientUploadMaxMb();
+  multer({ storage: multer.memoryStorage(), limits: { fileSize: maxMb * 1024 * 1024, files: 1, fields: 5, fieldSize: 4096 } })
+    .single('file')(req, res, (err) => {
+      if (!err) return next();
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ success: false, error: { code: 'FILE_TOO_LARGE', message: `Fichier trop volumineux : ${maxMb} Mo au maximum par fichier.` } });
+      }
+      if (err.name === 'MulterError') {
+        return res.status(400).json({ success: false, error: { code: 'UPLOAD_INVALID', message: 'Envoi invalide : transmettez un seul fichier, dans le champ « file ».' } });
+      }
+      return next(err);
+    });
+}
+
+function depositHandler(kind) {
+  return async (req, res, next) => {
+    try {
+      const out = await extranetDeposit.depositClientFile({
+        identity: req.clientIdentity,
+        folderId: kind === 'folder' ? req.params.folderId : null,
+        requestId: kind === 'request' ? req.params.id : null,
+        file: req.file,
+        notes: req.body ? req.body.notes : '',
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
+      });
+      res.locals.extranetDocumentId = out.document.id;
+      return res.status(201).json({
+        success: true,
+        data: { document: out.document, request: out.request },
+        message: 'Pièce transmise au cabinet.',
+      });
+    } catch (error) {
+      return next(error);
+    }
+  };
+}
+
+router.post('/me/folders/:folderId/documents', authenticateClient, receiveClientFile, depositHandler('folder'));
+router.post('/me/document-requests/:id/respond', authenticateClient, receiveClientFile, depositHandler('request'));
+
+// Demandes du cabinet sur un dossier du client (en attente d'abord) — périmètre identique au dépôt.
+router.get('/me/folders/:folderId/requests', authenticateClient, async (req, res, next) => {
+  try {
+    const access = await extranetDeposit.findClientFolderAccess(req.clientIdentity, req.params.folderId);
+    const requests = await prisma.documentRequest.findMany({
+      where: { folderId: access.folderId, tenantId: req.clientIdentity.tenantId, status: { in: ['PENDING', 'COMPLETED'] } },
+      orderBy: [{ status: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        id: true, title: true, description: true, status: true, priority: true, dueDate: true, createdAt: true, responseDate: true,
+        responseDocument: { select: { originalName: true } },
+      },
+    });
+    return successResponse(res, requests.map((r) => ({ ...r, responseDocumentName: r.responseDocument ? r.responseDocument.originalName : null, responseDocument: undefined })));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Pièces que le client a lui-même transmises sur ce dossier (nom, date, taille).
+router.get('/me/folders/:folderId/uploads', authenticateClient, async (req, res, next) => {
+  try {
+    const access = await extranetDeposit.findClientFolderAccess(req.clientIdentity, req.params.folderId);
+    const docs = await prisma.document.findMany({
+      where: {
+        folderId: access.folderId,
+        tenantId: req.clientIdentity.tenantId,
+        deletedAt: null,
+        uploadedByClientAccess: { folder: { clientId: req.clientIdentity.clientId, tenantId: req.clientIdentity.tenantId } },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, originalName: true, mimeType: true, size: true, createdAt: true },
+    });
+    return successResponse(res, {
+      uploads: docs.map((d) => ({ ...d, size: d.size != null ? Number(d.size) : null })),
+      limits: { maxMb: extranetCfg.clientUploadMaxMb(), dailyQuota: extranetCfg.clientUploadDailyQuota(), usedToday: await extranetDeposit.countTodayUploads(req.clientIdentity) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 // ============================================================================
 // ADMIN ROUTES (cabinet auth, not client auth)
 // ============================================================================

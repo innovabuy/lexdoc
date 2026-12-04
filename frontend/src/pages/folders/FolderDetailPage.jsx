@@ -17,6 +17,7 @@ import {
   checkTemplateDuplicate,
 } from '../../services/foldersApi';
 import FolderPersons from '../../components/folders/FolderPersons';
+import DocumentRequests from '../../components/folders/DocumentRequests';
 import DocumentPreview from '../../components/documents/DocumentPreview';
 import TemplateSelectModal from '../../components/templates/TemplateSelectModal';
 import MissingFieldsModal from '../../components/templates/MissingFieldsModal';
@@ -78,6 +79,7 @@ const TABS = [
   { id: 'persons', label: 'Personnes', icon: 'users' },
   { id: 'documents', label: 'Documents', icon: 'docs' },
   { id: 'signatures', label: 'Signatures', icon: 'sign' },
+  { id: 'requests', label: 'Demandes', icon: 'inbox' }, // EXT-2 — pièces demandées au client
   { id: 'timeline', label: 'Historique', icon: 'clock' },
 ];
 
@@ -616,6 +618,11 @@ export default function FolderDetailPage() {
             <SignaturesTab signatures={signatures} loading={sigsLoading} onRefreshSigs={fetchSigs} />
           )}
 
+          {/* ─── DEMANDES DE DOCUMENTS (EXT-2) ─── */}
+          {activeTab === 'requests' && (
+            <DocumentRequests folderId={id} />
+          )}
+
           {/* ─── TIMELINE TAB ─── */}
           {activeTab === 'timeline' && (
             <TimelineTab events={timeline} loading={timelineLoading} onRefresh={fetchTimeline} />
@@ -749,6 +756,7 @@ function TabIcon({ name }) {
     users: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>,
     docs: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>,
     sign: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>,
+    inbox: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.45-6.89A2 2 0 0016.76 4H7.24a2 2 0 00-1.79 1.11z"/></svg>,
     clock: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>,
   };
   return <span className="fdp-tab-icon">{icons[name] || null}</span>;
@@ -1135,13 +1143,20 @@ function DocumentRow({ doc, onPreview, onDownload, onToggleExtranet, onSendForSi
         <span className="fdp-doc-name">{doc.name}</span>
         <span className="fdp-doc-meta">
           {formatSize(doc.size)} · {relativeTime(doc.createdAt)}
-          {doc.createdBy && ` · ${doc.createdBy.firstName || ''} ${doc.createdBy.lastName || ''}`}
+          {doc.uploadedByClientAccessId
+            ? ' · déposé par le client'
+            : doc.createdBy && ` · ${doc.createdBy.firstName || ''} ${doc.createdBy.lastName || ''}`}
         </span>
       </div>
       <div className="fdp-doc-badges">
         <span className={`fdp-badge fdp-badge-sm ${docStatusColors[doc.status] || 'fdp-badge-gray'} ${doc.status === 'PENDING_SIGNATURE' ? 'fdp-badge-pulse' : ''}`}>
           {docStatusLabels[doc.status] || doc.status}
         </span>
+        {doc.uploadedByClientAccessId && (
+          <span className="fdp-badge fdp-badge-sm fdp-badge-blue" title="Pièce transmise par le client depuis son espace">
+            Client
+          </span>
+        )}
         {doc.visibleExtranet && (
           <span className="fdp-badge fdp-badge-sm fdp-badge-teal" title="Visible sur l'extranet">
             Extranet
@@ -1350,7 +1365,7 @@ function TimelineTab({ events, loading, onRefresh }) {
     formulaire_envoye: '#F59E0B',
     // EXT-1
     extranet_invitation_echec: '#EF4444', extranet_relance_echec: '#EF4444', extranet_active: '#10B981',
-    extranet_document_partage: '#06B6D4', extranet_document_retire: '#6B7280', extranet_partage_email: '#06B6D4',
+    extranet_document_partage: '#06B6D4', extranet_document_retire: '#6B7280', extranet_partage_email: '#06B6D4', extranet_depot_client: '#2563EB', extranet_reponse_demande: '#16A34A',
     extranet_document_consulte: '#06B6D4', extranet_document_telecharge: '#06B6D4',
   };
 
@@ -1382,7 +1397,7 @@ function TimelineTab({ events, loading, onRefresh }) {
       extranet_profile_submitted: 'extranet_invitation',
       extranet_invitation_echec: 'extranet_invitation', extranet_relance_echec: 'extranet_invitation',
       extranet_active: 'document_signe', extranet_document_partage: 'extranet_invitation', extranet_document_retire: 'extranet_invitation',
-      extranet_partage_email: 'lrar_envoye', extranet_document_consulte: 'extranet_invitation', extranet_document_telecharge: 'extranet_invitation',
+      extranet_partage_email: 'lrar_envoye', extranet_depot_client: 'document_cree', extranet_reponse_demande: 'document_cree', extranet_document_consulte: 'extranet_invitation', extranet_document_telecharge: 'extranet_invitation',
     };
     return icons[type] || icons[aliasMap[type]] || <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9CA3AF" strokeWidth="2"><circle cx="12" cy="12" r="10"/></svg>;
   };

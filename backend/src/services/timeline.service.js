@@ -36,6 +36,8 @@ const TYPE_LABELS = {
   extranet_document_partage: 'Document partagé (extranet)',
   extranet_document_retire: 'Document retiré de l\'extranet',
   extranet_partage_email: 'E-mail de partage au client',
+  extranet_depot_client: 'Pièce déposée par le client',
+  extranet_reponse_demande: 'Réponse du client à une demande',
   extranet_document_consulte: 'Document consulté par le client',
   extranet_document_telecharge: 'Document téléchargé par le client',
   extranet_consulte: 'Consulté via extranet',

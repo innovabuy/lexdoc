@@ -564,6 +564,9 @@ model Document {
   
   createdById String
   createdBy   User     @relation("DocumentCreator", fields: [createdById], references: [id])
+  // EXT-2 — pièce déposée par le client depuis l'extranet (null = dépôt du cabinet)
+  uploadedByClientAccessId String?
+  uploadedByClientAccess   ClientAccess? @relation("ClientUploads", fields: [uploadedByClientAccessId], references: [id], onDelete: SetNull)
   
   tenantId    String
   tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -583,6 +586,7 @@ model Document {
   @@index([folderCategoryId])
   @@index([docCategoryId])
   @@index([clientId])
+  @@index([uploadedByClientAccessId, createdAt])
   @@map("documents")
 }
 
@@ -976,6 +980,8 @@ model ClientAccess {
   @@index([email])
   @@index([activationToken])
   @@map("client_accesses")
+  // EXT-2 — pièces déposées par le client via cet accès
+  uploadedDocuments Document[] @relation("ClientUploads")
 }
 
 model ClientAccessLog {

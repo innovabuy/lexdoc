@@ -50,3 +50,18 @@ export const getFormProfile = (token) => api.get(`/extranet/form/${token}/profil
 export const getFormCompleteness = (token) => api.get(`/extranet/form/${token}/completeness`);
 export const saveFormStep = (token, step, data) => api.patch(`/extranet/form/${token}/step/${step}`, data);
 export const submitFormProfile = (token) => api.post(`/extranet/form/${token}/submit`);
+
+// EXT-2 — Le client transmet des pièces (dépôt libre ou réponse à une demande du cabinet).
+const uploadForm = (url, file, notes, onProgress) => {
+  const fd = new FormData();
+  fd.append('file', file);
+  if (notes) fd.append('notes', notes);
+  return api.post(url, fd, {
+    headers: { ...getAuthHeaders(), 'Content-Type': 'multipart/form-data' }, // sinon axios convertit le FormData en JSON
+    onUploadProgress: onProgress ? (e) => e.total && onProgress(Math.round((e.loaded * 100) / e.total)) : undefined,
+  });
+};
+export const getFolderRequests = (folderId) => authed.get(`/extranet/me/folders/${folderId}/requests`);
+export const getFolderUploads = (folderId) => authed.get(`/extranet/me/folders/${folderId}/uploads`);
+export const uploadFolderDocument = (folderId, file, notes, onProgress) => uploadForm(`/extranet/me/folders/${folderId}/documents`, file, notes, onProgress);
+export const respondToRequest = (requestId, file, notes, onProgress) => uploadForm(`/extranet/me/document-requests/${requestId}/respond`, file, notes, onProgress);

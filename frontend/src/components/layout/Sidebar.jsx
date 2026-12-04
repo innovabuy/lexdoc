@@ -23,6 +23,7 @@ import {
   LogOut,
   X,
   Menu,
+  KeyRound,
 } from 'lucide-react';
 import NotificationBell from './NotificationBell';
 
@@ -37,6 +38,7 @@ const suiviNav = [
   { name: 'Signatures', href: '/signatures', icon: PenTool },
   { name: 'Envois recommandés', href: '/tracking', icon: Send },
   { name: 'Demandes documents', href: '/document-requests', icon: FileQuestion },
+  { name: 'Accès clients', href: '/settings/client-access', icon: KeyRound }, // EXT-2 (point 11)
   { name: 'Messagerie', href: '/chat', icon: MessageSquare },
 ];
 

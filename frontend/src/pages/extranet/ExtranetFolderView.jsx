@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import * as extranetApi from '../../services/extranetApi';
+import ExtranetTransmit from './ExtranetTransmit';
 import './ExtranetFolderView.css';
 
 export default function ExtranetFolderView() {
@@ -38,6 +39,12 @@ export default function ExtranetFolderView() {
       setLoading(false);
     }
   };
+
+  // EXT-2 — session expirée pendant un dépôt : retour à la connexion.
+  const onAuthError = useCallback(() => {
+    localStorage.removeItem('extranet_token');
+    navigate('/extranet/login');
+  }, [navigate]);
 
   // EXT-1 — types consultables dans le navigateur (D17) ; les autres sont téléchargés.
   const PREVIEWABLE = ['application/pdf', 'image/jpeg', 'image/png'];
@@ -147,6 +154,10 @@ export default function ExtranetFolderView() {
       </button>
 
       <h1 className="exf-title">{folderTitle || 'Dossier'}</h1>
+
+      <ExtranetTransmit folderId={folderId} onAuthError={onAuthError} />
+
+      <h2 className="ext-transmit-h2">Documents mis à disposition par le cabinet</h2>
 
       {documents.length === 0 ? (
         <div className="exf-empty">

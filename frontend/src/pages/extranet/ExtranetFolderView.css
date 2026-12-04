@@ -188,3 +188,18 @@
     text-align: center;
   }
 }
+
+/* EXT-2 — Transmettre des pièces au cabinet */
+.ext-transmit { margin-bottom: 28px; }
+.ext-transmit-section { margin-bottom: 22px; }
+.ext-transmit-h2 { font-size: 1.05rem; font-weight: 600; color: #1f2937; margin: 0 0 10px; }
+.ext-transmit-hint { font-size: 0.85rem; color: #6b7280; margin: 6px 0 10px; }
+.ext-transmit-desc { display: block; font-size: 0.82rem; color: #6b7280; }
+.ext-transmit-notes { width: 100%; box-sizing: border-box; border: 1px solid #d1d5db; border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 0.9rem; margin-bottom: 10px; resize: vertical; }
+.ext-transmit-msg { padding: 10px 14px; border-radius: 6px; font-size: 0.9rem; margin-bottom: 16px; }
+.ext-transmit-msg--ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+.ext-transmit-msg--error { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+.exf-sign-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+@media (max-width: 640px) {
+  .ext-transmit .exf-sign-btn { width: 100%; }
+}

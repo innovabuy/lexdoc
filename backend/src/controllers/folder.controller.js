@@ -1045,7 +1045,7 @@ const getDocumentsGrouped = async (req, res, next) => {
             visibleExtranet: true,
             createdAt: true,
             tags: true,
-            createdBy: { select: { id: true, firstName: true, lastName: true } },
+            createdBy: { select: { id: true, firstName: true, lastName: true } }, uploadedByClientAccessId: true, // EXT-2 — pièce déposée par le client
             _count: { select: { versions: true, signatures: true } },
           },
         },
@@ -1071,7 +1071,7 @@ const getDocumentsGrouped = async (req, res, next) => {
         visibleExtranet: true,
         createdAt: true,
         tags: true,
-        createdBy: { select: { id: true, firstName: true, lastName: true } },
+        createdBy: { select: { id: true, firstName: true, lastName: true } }, uploadedByClientAccessId: true, // EXT-2 — pièce déposée par le client
         _count: { select: { versions: true, signatures: true } },
       },
     });

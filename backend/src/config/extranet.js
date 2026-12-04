@@ -41,6 +41,10 @@ module.exports = {
   },
   /** D17 (cabinet) — types de fichiers consultables dans le navigateur (aperçu). Les autres sont téléchargés. */
   previewMimeTypes: () => list('EXTRANET_PREVIEW_MIME', 'application/pdf,image/jpeg,image/png'),
+  /** D6 (cabinet) — taille maximale d'un dépôt client, en Mo (le cabinet garde 50 Mo). */
+  clientUploadMaxMb: () => int('EXTRANET_UPLOAD_MAX_MB', 20, 1, 45),
+  /** D7 (Jeff) — nombre de fichiers qu'un client peut déposer par jour (heure de Paris), tous dossiers du cabinet confondus. */
+  clientUploadDailyQuota: () => int('EXTRANET_UPLOAD_DAILY_QUOTA', 30, 1, 500),
   /** URL publique de l'extranet (liens des e-mails). */
   portalUrl: () => (process.env.CLIENT_PORTAL_URL || process.env.FRONTEND_URL || '').replace(/\/+$/, ''),
 };
