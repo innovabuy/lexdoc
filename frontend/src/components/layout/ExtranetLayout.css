@@ -119,21 +119,50 @@
   background: #fff;
 }
 
+/* EXT-3 (point 13) — téléphone : aucune largeur fixe qui déborde, cibles tactiles d'au moins 44 px. */
+.ext-layout { overflow-x: clip; }
+.ext-main, .ext-container { min-width: 0; }
+.ext-nav-link, .ext-logout-btn { min-height: 44px; display: inline-flex; align-items: center; box-sizing: border-box; }
+.ext-layout button, .ext-layout input[type="submit"], .ext-layout input[type="button"] { min-height: 44px; }
+.ext-layout input:not([type="checkbox"]):not([type="radio"]), .ext-layout select { min-height: 44px; }
+
 @media (max-width: 768px) {
   .ext-header-inner {
-    padding: 0 16px;
+    padding: 8px 12px 0;
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
+
+  .ext-header-left { min-width: 0; flex: 1 1 0; }
+  .ext-header-right { flex: 0 0 auto; gap: 8px; }
+  .ext-logout-btn { padding: 6px 12px; }
+  .ext-logo-text { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .ext-user-name {
     display: none;
   }
 
+  /* Navigation sur sa propre ligne, en 4 colonnes égales sous l'en-tête. */
+  .ext-nav {
+    order: 3;
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+    border-top: 1px solid #f1f5f9;
+  }
+
   .ext-nav-link {
-    padding: 6px 12px;
+    padding: 6px 4px;
     font-size: 13px;
+    justify-content: center;
+    text-align: center;
+    border-radius: 0;
+    line-height: 1.15;
   }
 
   .ext-main {
-    padding: 16px;
+    padding: 16px 12px;
   }
 }

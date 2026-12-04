@@ -1137,6 +1137,38 @@ router.get('/me/documents/:id/download', authenticateClient, (req, res, next) =>
 router.get('/me/documents/:id/view', authenticateClient, (req, res, next) => serveClientDocument(req, res, next, 'view'));
 
 // ----------------------------------------------------------------------------
+// EXT-3 (point 12) — Tableau de bord, liste filtrée, fiche document. Périmètre SECU-1 uniquement
+// (services/extranet-portal.service.js) : rien de non partagé, d'un autre client ou d'un autre cabinet.
+// ----------------------------------------------------------------------------
+const extranetPortal = require('../services/extranet-portal.service');
+
+router.get('/me/dashboard', authenticateClient, async (req, res, next) => {
+  try {
+    return successResponse(res, await extranetPortal.dashboard(req.clientIdentity));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/me/documents', authenticateClient, async (req, res, next) => {
+  try {
+    return successResponse(res, await extranetPortal.listDocuments(req.clientIdentity, req.query));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/me/documents/:id', authenticateClient, async (req, res, next) => {
+  try {
+    const doc = await extranetPortal.documentDetail(req.clientIdentity, req.params.id);
+    res.locals.extranetDocumentId = doc.id;
+    return successResponse(res, doc);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// ----------------------------------------------------------------------------
 // EXT-2 (points 9 et 11) — Le client TRANSMET des pièces : dépôt libre ou réponse à une demande du cabinet.
 // Contrôles (type réel, D6, D7, chiffrement, périmètre) : services/extranet-deposit.service.js.
 // ----------------------------------------------------------------------------

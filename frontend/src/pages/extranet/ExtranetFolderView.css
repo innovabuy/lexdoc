@@ -203,3 +203,4 @@
 @media (max-width: 640px) {
   .ext-transmit .exf-sign-btn { width: 100%; }
 }
+.ext-transmit-more { margin-top: 10px; }

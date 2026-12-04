@@ -38,7 +38,13 @@ export default function ExtranetLayout() {
               to="/extranet/dashboard"
               className={({ isActive }) => `ext-nav-link ${isActive ? 'ext-nav-link--active' : ''}`}
             >
-              Mes dossiers
+              Accueil
+            </NavLink>
+            <NavLink
+              to="/extranet/documents"
+              className={({ isActive }) => `ext-nav-link ${isActive ? 'ext-nav-link--active' : ''}`}
+            >
+              Documents
             </NavLink>
             <NavLink
               to="/extranet/profile"

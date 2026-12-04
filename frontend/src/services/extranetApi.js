@@ -65,3 +65,8 @@ export const getFolderRequests = (folderId) => authed.get(`/extranet/me/folders/
 export const getFolderUploads = (folderId) => authed.get(`/extranet/me/folders/${folderId}/uploads`);
 export const uploadFolderDocument = (folderId, file, notes, onProgress) => uploadForm(`/extranet/me/folders/${folderId}/documents`, file, notes, onProgress);
 export const respondToRequest = (requestId, file, notes, onProgress) => uploadForm(`/extranet/me/document-requests/${requestId}/respond`, file, notes, onProgress);
+
+// EXT-3 — Tableau de bord, liste filtrée et fiche document (périmètre du client uniquement, calculé par le serveur).
+export const getDashboard = () => authed.get('/extranet/me/dashboard');
+export const getDocuments = (params) => api.get('/extranet/me/documents', { headers: getAuthHeaders(), params });
+export const getDocument = (id) => authed.get(`/extranet/me/documents/${id}`);

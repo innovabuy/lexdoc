@@ -114,6 +114,11 @@ export default function DocumentRequests({ folderId }) {
         throw new Error(data.message || 'Erreur lors de la sauvegarde');
       }
 
+      // EXT-3 — à la création, l'écran dit si le client a été prévenu par e-mail (envoyé / non envoyé / pas d'accès).
+      if (!editingRequest) {
+        if (data.warning) toast.warning(data.warning, 8000);
+        else toast.success(data.message || 'Demande créée');
+      }
       handleCloseModal();
       fetchRequests();
     } catch (err) {

@@ -200,6 +200,12 @@ class EmailService {
     return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-alerte-depot' });
   }
 
+  /** EXT-3 — nouvelle demande de documents (texte 4.6, à valider par le cabinet). */
+  async sendDocumentRequestCreated({ tenantId, to, client, requestTitle, description, folderTitle, dueDate, link }) {
+    const m = tpl.nouvelleDemande({ cabinet: await this._tenantName(tenantId), client, demande: requestTitle, precisions: description, dossier: folderTitle, echeance: dueDate, link });
+    return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'extranet-nouvelle-demande' });
+  }
+
   async sendDocumentRequestReminder({ tenantId, to, clientName, requestTitle, folderTitle, dueDate }) {
     const m = tpl.relanceDemande({ cabinet: await this._tenantName(tenantId), client: clientName, demande: requestTitle, dossier: folderTitle, echeance: dueDate });
     return this.deliver({ tenantId, to, subject: m.subject, html: m.html, text: m.text, template: 'relance-demande-document' });

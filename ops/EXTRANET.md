@@ -312,3 +312,30 @@ Les contrôles réels couvrent les cas suivants :
 3. `pm2 restart lexdoc-api`.
 
 La migration est additive : les colonnes peuvent rester en place. Les sauvegardes hors dépôt sont les fichiers `*.bak-ext1-20261204_155934` (EXT-1) et `*.bak-ext2-20261204_171139` (EXT-2), à côté de chaque fichier modifié. La colonne d'EXT-2 est nullable et peut rester en place.
+
+## EXT-3 — Tableau de bord, documents, fiche document, affichage mobile (2026-12-04)
+
+### Routes client (jeton extranet, `authenticateClient`)
+| Route | Rôle |
+|---|---|
+| `GET /api/extranet/me/dashboard` | compteurs (documents partagés, nouveaux depuis la dernière visite, non consultés, dossiers actifs, demandes en attente), 5 derniers documents, 5 demandes en attente, dossiers |
+| `GET /api/extranet/me/documents` | liste paginée (`page`, `pageSize` ≤ 50) ; filtres `folderId` (404 hors périmètre), `type` = pdf/image/word/other (400 sinon), `from`/`to` AAAA-MM-JJ en jour de Paris (400 si invalide), `unopened=1`, `q` (≤ 100 car., nom ou nom d'origine, sans casse) |
+| `GET /api/extranet/me/documents/:id` | fiche : métadonnées + historique (partagé le / consulté le / téléchargé le) ; 404 hors périmètre |
+
+Code : `backend/src/services/extranet-portal.service.js`. **Règle de périmètre** (identique à SECU-1, appliquée à CHAQUE requête, filtres compris) : document `visibleExtranet`, non supprimé, du tenant du jeton, dans un dossier non supprimé du client du jeton ayant au moins un accès extranet ACTIVÉ. Les filtres ne font que restreindre ce périmètre.
+
+- « Partagé le » = `documents.extranetSharedAt` (à défaut `createdAt`) ; « consulté » / « téléchargé » = événements `extranet_document_consulte` / `extranet_document_telecharge` (EXT-1).
+- « Dernière visite » = avant-dernière connexion (`client_access_logs` LOGIN) du client.
+
+### Texte 4.6 — e-mail au client à la création d'une demande de documents
+- Modèle `nouvelleDemande` (`email-templates.js`), journal `extranet-nouvelle-demande`. Au nom du cabinet, vouvoiement, un seul bouton « Voir la demande » (lien vers le dossier de l'espace client).
+- **À valider par le cabinet** (texte non relu par Me Bienaimé à ce jour).
+- Envoyé aux accès ACTIVÉS du dossier seulement ; sinon avertissement au cabinet « il n'a pas été prévenu ». Tant que l'envoi n'est pas configuré : journal DISABLED + historique « e-mail au client NON envoyé » + avertissement dans l'écran du cabinet.
+
+### Mobile
+- Toutes les pages extranet contrôlées en 375 × 812, 390 × 844 et 1280 × 800 (Chromium sans interface) : aucun défilement horizontal, cibles ≥ 44 px.
+- Téléphone : en-tête sur une ligne (nom du cabinet tronqué), menu en 4 colonnes, filtres repliés derrière « Filtres (n) », liste des pièces transmises limitée à 5 (« Afficher les n pièces »).
+- Script de contrôle : `/root/golive7-p4/ext3-captures.js` (le Chrome headless-shell a besoin de 5 bibliothèques absentes du serveur : extraites dans un dossier privé, chargé par `LD_LIBRARY_PATH` — rien d'installé sur le système).
+
+### Déploiement
+- Pas de migration. Ordre à respecter la prochaine fois : **redémarrer l'API AVANT de publier le front** (EXT-3 : front publié ~1 min avant le redémarrage → tableau de bord indisponible pendant ce laps).

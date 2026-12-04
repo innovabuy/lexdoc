@@ -163,6 +163,25 @@ function alerteDepot({ client, reference, dossier, fichiers, demande, link }) {
   };
 }
 
+/**
+ * 4.6 — EXT-3 : nouvelle demande de documents (cabinet → client). TEXTE À VALIDER PAR LE CABINET.
+ * Au nom du cabinet, vouvoiement, un seul bouton « Voir la demande » (vers l'espace client).
+ */
+function nouvelleDemande({ cabinet, client, demande, precisions, dossier, echeance, link }) {
+  return {
+    subject: `${cabinet} – Document demandé : « ${demande} »`,
+    ...layout({ cabinet, blocks: [
+      bonjour(client),
+      `Dans le cadre de votre dossier${dossier ? ` « ${dossier} »` : ''}, nous avons besoin du document suivant :`,
+      { list: [`${demande}`, ...(precisions ? [`Précisions : ${precisions}`] : []), ...(echeance ? [`À nous transmettre avant le ${echeance}`] : [])] },
+      'Vous pouvez nous le transmettre directement depuis votre espace client sécurisé, depuis un ordinateur ou un téléphone (une photo suffit) :',
+      { button: { label: 'Voir la demande', url: link } },
+      'Pour toute question, répondez simplement à cet e-mail : votre message nous parviendra directement.',
+      signature(cabinet),
+    ] }),
+  };
+}
+
 /** Relance d'une demande de document (cabinet → client), mise au même format échappé. */
 function relanceDemande({ cabinet, client, demande, dossier, echeance }) {
   return {
@@ -193,5 +212,5 @@ function formulaire({ cabinet, client, link, validity }) {
 
 module.exports = {
   esc, layout, dateLongue, clientSalutation,
-  invitation, accesDisponible, relanceInvitation, documentsPartages, motDePasseOublie, alerteDepot, relanceDemande, formulaire,
+  invitation, accesDisponible, relanceInvitation, documentsPartages, motDePasseOublie, alerteDepot, relanceDemande, formulaire, nouvelleDemande,
 };

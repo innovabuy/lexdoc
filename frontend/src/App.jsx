@@ -53,6 +53,8 @@ const ClientFormExtranet = lazy(() => import('./pages/extranet/ClientFormExtrane
 const ExtranetForgotPassword = lazy(() => import('./pages/extranet/ExtranetForgotPassword'));
 const ExtranetResetPassword = lazy(() => import('./pages/extranet/ExtranetResetPassword'));
 const ExtranetChangePassword = lazy(() => import('./pages/extranet/ExtranetChangePassword'));
+const ExtranetDocuments = lazy(() => import('./pages/extranet/ExtranetDocuments'));
+const ExtranetDocumentDetail = lazy(() => import('./pages/extranet/ExtranetDocumentDetail'));
 
 function PageLoader() {
   return (
@@ -163,6 +165,8 @@ export default function App() {
                 <Route path="/extranet/dashboard" element={<ExtranetDashboard />} />
                 <Route path="/extranet/profile" element={<ExtranetProfileWizard />} />
                 <Route path="/extranet/folders/:folderId" element={<ExtranetFolderView />} />
+                <Route path="/extranet/documents" element={<ExtranetDocuments />} />
+                <Route path="/extranet/documents/:id" element={<ExtranetDocumentDetail />} />
                 <Route path="/extranet/client-form" element={<ClientFormExtranet />} />
                 <Route path="/extranet/password" element={<ExtranetChangePassword />} />
               </Route>

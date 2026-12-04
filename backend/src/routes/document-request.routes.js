@@ -17,6 +17,53 @@ const logger = require('../config/logger');
 router.use(authenticate);
 router.use(enforceTenant);
 
+const emailService = require('../services/email.service');
+const timeline = require('../services/timeline.service');
+const extranetCfg = require('../config/extranet');
+const { clientSalutation, dateLongue } = require('../services/email-templates');
+
+/**
+ * EXT-3 — Prévient le client d'une nouvelle demande (texte 4.6, « à valider par le cabinet »).
+ * Destinataires : les adresses des accès extranet ACTIVÉS du dossier (sinon le client ne pourrait pas répondre).
+ * Même règle qu'EXT-1 : tant que l'envoi n'est pas configuré, journalisé « non envoyé ». Ne lève jamais :
+ * la demande est créée dans tous les cas, l'écran indique ce qui s'est passé.
+ */
+async function notifyClientOfRequest({ tenantId, folderId, request, userId }) {
+  const created = 'Demande créée.';
+  try {
+    const folder = await prisma.folder.findFirst({
+      where: { id: folderId, tenantId },
+      select: { id: true, title: true, client: { select: { type: true, civilite: true, firstName: true, lastName: true, companyName: true } }, clientAccesses: { where: { isActivated: true }, select: { email: true } } },
+    });
+    const emails = [...new Set((folder?.clientAccesses || []).map((a) => a.email).filter(Boolean))];
+    if (!emails.length) {
+      return { status: 'no_access', message: created, warning: 'Demande créée. Le client n\'a pas d\'espace client activé sur ce dossier : il n\'a pas été prévenu par e-mail.' };
+    }
+    const link = `${extranetCfg.portalUrl()}/extranet/folders/${folderId}`;
+    const results = [];
+    for (const to of emails) {
+      // eslint-disable-next-line no-await-in-loop
+      results.push(await emailService.sendDocumentRequestCreated({
+        tenantId, to, client: clientSalutation(folder.client), requestTitle: request.title, description: request.description,
+        folderTitle: folder.title, dueDate: request.dueDate ? dateLongue(request.dueDate) : null, link,
+      }));
+    }
+    const status = results.every((r) => r.status === 'sent') ? 'sent' : results.some((r) => r.status === 'failed') ? 'failed' : 'disabled';
+    const text = {
+      sent: `e-mail envoyé au client (${emails.join(', ')})`,
+      disabled: 'e-mail au client NON envoyé (envoi d\'e-mails non configuré)',
+      failed: 'e-mail au client NON envoyé (échec de l\'envoi)',
+    }[status];
+    await timeline.addEvent({ folderId, type: 'extranet_demande_email', description: `Demande « ${request.title} » : ${text}`, userId, metadata: { requestId: request.id, status } });
+    if (status === 'sent') return { status, message: 'Demande créée. Le client a été prévenu par e-mail.' };
+    if (status === 'disabled') return { status, message: created, warning: 'Demande créée, e-mail non envoyé : l\'envoi d\'e-mails n\'est pas encore configuré. Le client la verra dans son espace.' };
+    return { status, message: created, warning: 'Demande créée, mais l\'e-mail au client n\'a pas pu être envoyé. Le client la verra dans son espace ; vous pouvez le relancer.' };
+  } catch (e) {
+    logger.error('EXT-3 e-mail de nouvelle demande : échec', { error: e.message, requestId: request.id });
+    return { status: 'failed', message: created, warning: 'Demande créée, mais l\'e-mail au client n\'a pas pu être envoyé.' };
+  }
+}
+
 // ============================================================================
 // LIST DOCUMENT REQUESTS
 // ============================================================================
@@ -208,7 +255,14 @@ router.post('/', async (req, res, next) => {
       userId: req.user.id,
     });
 
-    return successResponse(res, request, 'Document request created', 201);
+    // EXT-3 — e-mail au client (texte 4.6) : uniquement s'il a un espace client ACTIVÉ sur ce dossier.
+    const notice = await notifyClientOfRequest({ tenantId: req.tenant.id, folderId, request, userId: req.user.id });
+    return res.status(201).json({
+      success: true,
+      data: { ...request, clientEmail: notice.status },
+      message: notice.message,
+      ...(notice.warning ? { warning: notice.warning } : {}),
+    });
   } catch (error) {
     next(error);
   }

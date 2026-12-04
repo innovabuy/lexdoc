@@ -20,6 +20,7 @@ export default function ExtranetTransmit({ folderId, onAuthError }) {
   const [progress, setProgress] = useState(0);
   const [notes, setNotes] = useState('');
   const [message, setMessage] = useState(null); // { type: 'ok' | 'error', text }
+  const [showAll, setShowAll] = useState(false); // EXT-3 : 5 dernières pièces, le reste sur demande
   const inputRef = useRef(null);
   const target = useRef(null);
 
@@ -139,7 +140,7 @@ export default function ExtranetTransmit({ folderId, onAuthError }) {
         <section className="ext-transmit-section">
           <h2 className="ext-transmit-h2">Pièces que vous avez transmises</h2>
           <div className="exf-list">
-            {uploads.map((u) => (
+            {(showAll ? uploads : uploads.slice(0, 5)).map((u) => (
               <div key={u.id} className="exf-row">
                 <div className="exf-row-info">
                   <span className="exf-row-name">{u.originalName}</span>
@@ -149,6 +150,11 @@ export default function ExtranetTransmit({ folderId, onAuthError }) {
               </div>
             ))}
           </div>
+          {uploads.length > 5 && (
+            <button type="button" className="exf-download-btn ext-transmit-more" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? 'Afficher moins' : `Afficher les ${uploads.length} pièces`}
+            </button>
+          )}
           {done.length > 0 && (
             <p className="ext-transmit-hint">
               Demandes satisfaites : {done.map((r) => r.title).join(', ')}.
