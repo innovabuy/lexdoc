@@ -19,15 +19,21 @@ const AUTH_TAG_LENGTH = 16;
 class StorageService {
   constructor() {
     this.bucket = process.env.MINIO_BUCKET || 'lexdoc-dev';
-    this.encryptionKey = process.env.ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
+    // SECU-1 — plus de clé aléatoire de repli (fichiers illisibles après redémarrage) : clé obligatoire.
+    this.encryptionKey = process.env.ENCRYPTION_KEY;
   }
 
   /**
    * Encrypt buffer using AES-256-GCM
    */
+  key() {
+    if (!this.encryptionKey) throw new Error('ENCRYPTION_KEY manquant : chiffrement/déchiffrement impossible');
+    return Buffer.from(this.encryptionKey, 'hex');
+  }
+
   encrypt(buffer) {
     const iv = crypto.randomBytes(IV_LENGTH);
-    const key = Buffer.from(this.encryptionKey, 'hex');
+    const key = this.key();
     const cipher = crypto.createCipheriv(ENCRYPTION_ALGORITHM, key, iv);
 
     const encrypted = Buffer.concat([cipher.update(buffer), cipher.final()]);
@@ -44,7 +50,7 @@ class StorageService {
    * Decrypt buffer using AES-256-GCM
    */
   decrypt(encryptedBuffer, ivHex, authTagHex) {
-    const key = Buffer.from(this.encryptionKey, 'hex');
+    const key = this.key();
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');
 

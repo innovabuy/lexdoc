@@ -9,6 +9,7 @@ const docusignService = require('../services/docusign.service');
 const storageService = require('../services/storage.service');
 const timeline = require('../services/timeline.service');
 const logger = require('../config/logger');
+const oauthState = require('../services/oauth-state.service');
 
 // ============================================================================
 // OAUTH2 FLOW
@@ -18,9 +19,10 @@ const logger = require('../config/logger');
  * GET /api/integrations/docusign/auth-url
  * Returns the OAuth2 authorization URL
  */
-router.get('/auth-url', authenticate, enforceTenant, async (req, res, next) => {
+// SECU-1 — connexion de l'intégration réservée à l'administrateur ; state signé (10 min) lié à cet ADMIN.
+router.get('/auth-url', authenticate, enforceTenant, requireRole('ADMIN'), async (req, res, next) => {
   try {
-    const state = req.tenant.id;
+    const state = oauthState.createState({ tenantId: req.tenant.id, userId: req.user.id });
     const url = docusignService.getAuthorizationUrl(state);
     return successResponse(res, { url });
   } catch (error) {
@@ -37,12 +39,15 @@ router.get('/callback', async (req, res, next) => {
     const { code, state } = req.query;
     if (!code) throw new BadRequestError('Missing authorization code');
 
+    // SECU-1 — le cabinet vient UNIQUEMENT du state signé et vérifié (jamais du paramètre brut).
+    // Vérifié AVANT tout appel à DocuSign : un state forgé/expiré n'échange aucun code et n'écrit rien.
+    const tenantId = await oauthState.verifyState(state);
+
     const tokens = await docusignService.exchangeCodeForToken(code);
     const userInfo = await docusignService.getUserInfo(tokens.accessToken);
 
     // Store tokens in TenantSettings (encrypted in real production)
-    const tenantId = state; // state = tenantId
-    if (tenantId) {
+    {
       await prisma.tenantSettings.upsert({
         where: { tenantId },
         update: {
@@ -67,7 +72,11 @@ router.get('/callback', async (req, res, next) => {
     const frontendUrl = process.env.FRONTEND_URL;
     return res.redirect(`${frontendUrl}/parametres/integrations?docusign=connected`);
   } catch (error) {
-    logger.error('DocuSign callback failed', { error: error.message });
+    if (error instanceof oauthState.InvalidStateError) {
+      logger.warn('DocuSign callback : state refusé', { reason: error.reason, ip: req.ip });
+    } else {
+      logger.error('DocuSign callback failed', { error: error.message });
+    }
     const frontendUrl = process.env.FRONTEND_URL;
     return res.redirect(`${frontendUrl}/parametres/integrations?docusign=error`);
   }
@@ -352,7 +361,7 @@ router.post('/:id/send-registered', authenticate, enforceTenant, requireRole('AD
  * POST /api/documents/:id/send-registered/confirm
  * Actually send the registered mail
  */
-router.post('/:id/send-registered/confirm', authenticate, enforceTenant, async (req, res, next) => {
+router.post('/:id/send-registered/confirm', authenticate, enforceTenant, requireRole('ADMIN'), async (req, res, next) => { // SECU-1 : confirmation LRAR = ADMIN (comme l'estimation)
   try {
     const { recipientPersonId, type } = req.body;
     const sendingBoxService = require('../services/sendingbox.service');

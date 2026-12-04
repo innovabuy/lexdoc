@@ -6,29 +6,20 @@ const { Sentry } = require('../config/sentry');
  * Health check basique
  */
 const getHealth = (req, res) => {
-  return successResponse(res, {
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-    uptime: process.uptime(),
-  });
+  // SECU-1 — réponse publique minimale : un état et une date, rien d'autre.
+  return res.json({ status: 'ok', timestamp: new Date().toISOString() });
 };
 
 /**
  * Health check base de données
  */
-const getDatabaseHealth = async (req, res, next) => {
+const getDatabaseHealth = async (req, res) => {
+  // SECU-1 — publique : uniquement un état (ok / error), sans durée ni détail d'erreur.
   try {
-    const start = Date.now();
     await prisma.$queryRaw`SELECT 1`;
-    const duration = Date.now() - start;
-
-    return successResponse(res, {
-      status: 'ok',
-      database: 'connected',
-      responseTime: `${duration}ms`,
-    });
+    return res.json({ status: 'ok' });
   } catch (error) {
-    next(error);
+    return res.status(503).json({ status: 'error' });
   }
 };
 

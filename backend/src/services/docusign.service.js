@@ -6,8 +6,8 @@ const crypto = require('crypto');
 const DOCUSIGN_CONFIG = {
   authServer: process.env.DOCUSIGN_AUTH_SERVER || 'https://account-d.docusign.com',
   apiBaseUrl: process.env.DOCUSIGN_API_BASE || 'https://demo.docusign.net/restapi',
-  integrationKey: process.env.DOCUSIGN_INTEGRATION_KEY || '',
-  secretKey: process.env.DOCUSIGN_SECRET_KEY || '',
+  integrationKey: process.env.DOCUSIGN_INTEGRATION_KEY, // SECU-1 : plus de repli '' (obligatoire hors démo, cf. required-secrets)
+  secretKey: process.env.DOCUSIGN_SECRET_KEY, // SECU-1 : plus de repli '' (obligatoire hors démo, cf. required-secrets)
   accountId: process.env.DOCUSIGN_ACCOUNT_ID || '',
   redirectUri: process.env.DOCUSIGN_REDIRECT_URI || '',
   webhookUrl: process.env.DOCUSIGN_WEBHOOK_URL || `${process.env.API_URL || process.env.FRONTEND_URL || ''}/api/webhooks/docusign`,

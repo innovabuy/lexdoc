@@ -1,5 +1,15 @@
 require('dotenv').config();
 
+// SECU-1 — refus de démarrer si un secret obligatoire manque (aucune valeur de repli).
+// Placé AVANT tout autre require : aucun module ne doit s'initialiser sans ses secrets.
+try {
+  require('./config/required-secrets').assertRequiredSecrets();
+} catch (e) {
+  // eslint-disable-next-line no-console
+  console.error(`🔴 ${e.message}`);
+  process.exit(1);
+}
+
 // Global BigInt JSON serialization safety net
 BigInt.prototype.toJSON = function () { return Number(this); };
 
@@ -89,13 +99,8 @@ app.use('/api', routes);
 
 // Health check (en dehors du rate limiter)
 app.get('/health', (req, res) => {
-  res.json({
-    success: true,
-    message: 'LexDoc API is running',
-    timestamp: new Date().toISOString(),
-    uptime: process.uptime(),
-    environment: process.env.NODE_ENV,
-  });
+  // SECU-1 — réponse publique minimale : un état et une date, rien d'autre.
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
 // ============================================================================

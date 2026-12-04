@@ -20,11 +20,8 @@ else
     exit 1
 fi
 
-# Test detailed health
-RESPONSE=$(curl -s $API_URL/api/health/detailed)
-echo ""
-echo "📊 Detailed status:"
-echo "$RESPONSE" | python3 -m json.tool 2>/dev/null || echo "$RESPONSE"
+# SECU-1 — /api/health/detailed est réservé à un administrateur authentifié :
+# ce script n'utilise plus que les routes publiques minimales (/health, /api/health/db).
 
 echo ""
 echo "✅ All health checks passed"
