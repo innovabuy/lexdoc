@@ -30,7 +30,7 @@ function formatPartieAdverse(p, avocat) {
     type: p.type || 'PHYSIQUE',
     nom: p.lastName || '',
     prenom: p.firstName || '',
-    adresse: p.address || '',
+    adresse: formatAdresse(p), // DOC-FIX-1 B2a — rue + CP + ville (était p.address seul)
     email: p.email || '',
     telephone: p.phone || '',
     // Personne morale (vides si physique)
@@ -130,32 +130,174 @@ function numberToFrenchWords(n) {
   return result.trim();
 }
 
-/**
- * Date en toutes lettres pour l'assignation, ex: "le douze juillet deux mille vingt-six".
- * Le 1er du mois → "premier".
- */
-function frenchDateInWords(date) {
-  const d = new Date(date);
-  if (isNaN(d.getTime())) return '';
-  const mois = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
-  const day = d.getDate();
-  const dayWord = day === 1 ? 'premier' : numberToFrenchWords(day);
-  return `le ${dayWord} ${mois[d.getMonth()]} ${numberToFrenchWords(d.getFullYear())}`;
+// ============================================================================
+// DOC-FIX-1 B1 — DATES ET HEURES EN HEURE DE PARIS, indépendantes du fuseau du processus.
+// Le serveur tourne en Etc/UTC (et la variable TZ peut changer) : AUCUNE fonction de
+// formatage de document ne doit utiliser getHours/getDate/toLocaleDateString sans timeZone.
+// Tout passe par partsParis() (Intl.DateTimeFormat, timeZone 'Europe/Paris'), qui applique
+// automatiquement l'heure d'été/d'hiver, y compris les jours de changement d'heure.
+// ============================================================================
+const TZ_PARIS = 'Europe/Paris';
+const MOIS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const PARIS_FMT = new Intl.DateTimeFormat('fr-FR', {
+  timeZone: TZ_PARIS, year: 'numeric', month: 'numeric', day: 'numeric',
+  hour: 'numeric', minute: 'numeric', hourCycle: 'h23',
+});
+
+/** Composantes calendaires d'un instant en heure de Paris : { y, mo, d, h, mi } (mo de 1 à 12), ou null. */
+function partsParis(date) {
+  if (date == null || date === '') return null;
+  const dt = date instanceof Date ? date : new Date(date);
+  if (isNaN(dt.getTime())) return null;
+  const p = {};
+  for (const x of PARIS_FMT.formatToParts(dt)) p[x.type] = x.value;
+  return { y: +p.year, mo: +p.month, d: +p.day, h: +p.hour, mi: +p.minute };
 }
 
 /**
- * Heure en toutes lettres, ex: "quatorze heures trente", "une heure", "dix heures".
+ * RÈGLE « DATE SANS HEURE » (DOC-FIX-1, validée) : une valeur stockée à EXACTEMENT
+ * 00:00:00.000 UTC est une date saisie SANS heure (ancien <input type="date">, ou date seule
+ * « AAAA-MM-JJ »). On n'en imprime pas d'heure. Conséquence assumée : une audience réellement
+ * fixée à 01:00 (hiver) ou 02:00 (été) heure de Paris serait imprimée sans heure — cas jugé
+ * impossible en pratique.
+ */
+function isDateOnly(date) {
+  if (date == null || date === '') return false;
+  const dt = date instanceof Date ? date : new Date(date);
+  return !isNaN(dt.getTime()) && dt.toISOString().endsWith('T00:00:00.000Z');
+}
+
+/** « jj/mm/aaaa » en heure de Paris (remplace toLocaleDateString('fr-FR')). '' si invalide. */
+function formatDateFr(date) {
+  const p = partsParis(date);
+  if (!p) return '';
+  return `${String(p.d).padStart(2, '0')}/${String(p.mo).padStart(2, '0')}/${p.y}`;
+}
+
+/** « 1er décembre 2026 », « 4 décembre 2026 » (accents, « 1er ») en heure de Paris. */
+function formatDateLongFr(date) {
+  const p = partsParis(date);
+  if (!p) return '';
+  return `${p.d === 1 ? '1er' : p.d} ${MOIS_FR[p.mo - 1]} ${p.y}`;
+}
+
+/** Année (nombre) en heure de Paris. */
+function yearParis(date) {
+  const p = partsParis(date);
+  return p ? p.y : null;
+}
+
+/**
+ * Date en toutes lettres pour l'assignation, ex: "le douze juillet deux mille vingt-six".
+ * Le 1er du mois → "premier". Calendrier de PARIS (00:30 heure de Paris = bon jour, pas la veille).
+ */
+function frenchDateInWords(date) {
+  const p = partsParis(date);
+  if (!p) return '';
+  const dayWord = p.d === 1 ? 'premier' : numberToFrenchWords(p.d);
+  return `le ${dayWord} ${MOIS_FR[p.mo - 1]} ${numberToFrenchWords(p.y)}`;
+}
+
+/**
+ * Heure en toutes lettres, ex: "quatorze heures trente", "une heure", "dix heures" — heure de PARIS.
+ * Date sans heure (cf. isDateOnly) → '' : on n'imprime JAMAIS « zéro heures » pour une date seule.
  */
 function frenchHourInWords(date) {
-  const d = new Date(date);
-  if (isNaN(d.getTime())) return '';
-  const h = d.getHours();
-  const m = d.getMinutes();
+  if (isDateOnly(date)) return '';
+  const p = partsParis(date);
+  if (!p) return '';
+  const { h, mi: m } = p;
   const hWord = h === 0 ? 'zéro' : (h === 1 ? 'une' : numberToFrenchWords(h));
   const hLabel = h === 1 ? 'heure' : 'heures';
   let s = `${hWord} ${hLabel}`;
   if (m > 0) s += ` ${numberToFrenchWords(m)}`;
   return s;
+}
+
+/** Décalage de Paris par rapport à UTC (en minutes) à l'instant t (ms). */
+function parisOffsetMinutes(t) {
+  const p = partsParis(new Date(t));
+  return Math.round((Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi) - Math.floor(t / 60000) * 60000) / 60000);
+}
+
+/**
+ * DOC-FIX-1 D1-bis — Interprète une saisie de date d'audience et renvoie un instant (Date).
+ *  - Date, ou chaîne ISO AVEC fuseau (« Z », « +01:00 ») → instant tel quel ;
+ *  - « AAAA-MM-JJ » (date seule) → 00:00:00.000 UTC (convention « date sans heure », cf. isDateOnly) ;
+ *  - « AAAA-MM-JJTHH:mm[:ss] » SANS fuseau (input datetime-local) → heure MURALE DE PARIS.
+ * Jours de changement d'heure — RÈGLE :
+ *  - heure INEXISTANTE (ex. 02:30 le 28/03/2027, l'horloge saute de 02:00 à 03:00) → erreur
+ *    explicite (on ne déplace pas silencieusement l'heure d'un acte) ;
+ *  - heure AMBIGUË (ex. 02:30 le 31/10/2027, vécue deux fois) → la PREMIÈRE occurrence (heure
+ *    d'été, UTC+2). L'heure imprimée reste « deux heures trente » dans les deux cas.
+ * Vide / null → null. Saisie invalide → Error (message en français), jamais de valeur absurde.
+ */
+function parseAudienceParis(input) {
+  if (input == null || input === '') return null;
+  if (input instanceof Date) {
+    if (isNaN(input.getTime())) throw new Error("Date d'audience invalide");
+    return input;
+  }
+  const s = String(input).trim();
+  if (!s) return null;
+  let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (m) {
+    const [y, mo, d] = [+m[1], +m[2], +m[3]];
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) throw new Error("Date d'audience invalide");
+    return dt;
+  }
+  m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(s);
+  if (m) {
+    const [y, mo, d, h, mi] = [+m[1], +m[2], +m[3], +m[4], +m[5]];
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) throw new Error("Date d'audience invalide");
+    const wall = Date.UTC(y, mo - 1, d, h, mi);
+    if (new Date(wall).getUTCDate() !== d) throw new Error("Date d'audience invalide");
+    // Paris est en UTC+1 (hiver) ou UTC+2 (été) : on garde les candidats cohérents.
+    const candidates = [60, 120].map((off) => wall - off * 60000).filter((t) => parisOffsetMinutes(t) === (wall - t) / 60000);
+    if (!candidates.length) {
+      throw new Error(`Heure d'audience inexistante le ${String(d).padStart(2, '0')}/${String(mo).padStart(2, '0')}/${y} (passage à l'heure d'été) : saisissez une autre heure`);
+    }
+    return new Date(Math.min(...candidates));
+  }
+  // ISO complet avec fuseau explicite
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(s)) {
+    const dt = new Date(s);
+    if (!isNaN(dt.getTime())) return dt;
+  }
+  throw new Error("Date d'audience invalide");
+}
+
+/** Valeur pour un <input type="datetime-local"> (heure de Paris) ; date seule → '' (heure à saisir). */
+function toDatetimeLocalParis(date) {
+  if (isDateOnly(date)) return '';
+  const p = partsParis(date);
+  if (!p) return '';
+  const z = (n) => String(n).padStart(2, '0');
+  return `${p.y}-${z(p.mo)}-${z(p.d)}T${z(p.h)}:${z(p.mi)}`;
+}
+
+/** « AAAA-MM-JJ » du jour calendaire (heure de Paris). */
+function toIsoDateParis(date) {
+  const p = partsParis(date);
+  if (!p) return '';
+  return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+}
+
+// ============================================================================
+// DOC-FIX-1 B2a — ADRESSE POSTALE COMPLÈTE : rue (+ complément), puis « CP Ville ».
+// Pas de doublon : si le code postal figure déjà dans la rue (saisie libre « …, 45000 Orléans »),
+// ou, à défaut de code postal, si la rue SE TERMINE déjà par la ville, on n'ajoute rien.
+// On ne teste PAS « la ville apparaît quelque part » : « 3 avenue de Paris » à Paris doit garder la ville.
+// ============================================================================
+function formatAdresse({ address, addressLine2, postalCode, city } = {}) {
+  const rue = [address, addressLine2].map((x) => (x == null ? '' : String(x).trim())).filter(Boolean).join(', ');
+  const cp = postalCode == null ? '' : String(postalCode).trim();
+  const ville = city == null ? '' : String(city).trim();
+  const sansAccent = (x) => x.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const dejaLa = (cp && rue.includes(cp)) || (!cp && ville && sansAccent(rue).endsWith(sansAccent(ville)));
+  const localite = dejaLa ? '' : [cp, ville].filter(Boolean).join(' ');
+  return [rue, localite].filter(Boolean).join(', ');
 }
 
 module.exports = {
@@ -167,6 +309,17 @@ module.exports = {
   frenchDateInWords,
   frenchHourInWords,
   pmIdentityMissing,
+  // DOC-FIX-1
+  TZ_PARIS,
+  partsParis,
+  isDateOnly,
+  formatDateFr,
+  formatDateLongFr,
+  yearParis,
+  parseAudienceParis,
+  toDatetimeLocalParis,
+  toIsoDateParis,
+  formatAdresse,
 };
 
 // GO-LIVE-6 — liste les champs d'identité d'une PERSONNE MORALE manquants dans l'ordre

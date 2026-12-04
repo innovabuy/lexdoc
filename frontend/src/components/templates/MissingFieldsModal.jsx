@@ -1,5 +1,10 @@
 import { useState } from 'react';
 
+// DOC-FIX-1 D1-bis — la date d'audience se saisit en DATE + HEURE (heure de Paris, interprétée par le serveur).
+const AUDIENCE_KEY = 'dossier.date_audience';
+const isIsoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+const frDate = (v) => (isIsoDate(v) ? v.split('-').reverse().join('/') : v);
+
 const sectionLabels = {
   cabinet: 'Cabinet',
   avocat: 'Avocat',
@@ -18,7 +23,8 @@ export default function MissingFieldsModal({
 }) {
   const [values, setValues] = useState(() => {
     const init = {};
-    fields.forEach(f => { init[f.key] = f.currentValue || ''; });
+    // Pour la date d'audience, une date SANS heure ne préremplit pas le champ date+heure (l'heure est à saisir).
+    fields.forEach(f => { init[f.key] = f.key === AUDIENCE_KEY && isIsoDate(f.currentValue) ? '' : (f.currentValue || ''); });
     return init;
   });
   // GO-LIVE-6 M2 — une fois qu'on a tenté de générer, on surligne les champs manquants.
@@ -90,8 +96,13 @@ export default function MissingFieldsModal({
                         {f.label}
                         {f.required && <span className="mfm-required">*</span>}
                       </label>
+                      {f.key === AUDIENCE_KEY && isIsoDate(f.currentValue) && (
+                        <span className="mfm-hint" style={{ display: 'block', fontSize: 12, color: '#92400e', marginBottom: 4 }}>
+                          Date connue : {frDate(f.currentValue)} — précisez l'heure d'audience (heure de Paris).
+                        </span>
+                      )}
                       <input
-                        type={f.key.includes('date') ? 'date' : f.key.includes('email') ? 'email' : 'text'}
+                        type={f.key === AUDIENCE_KEY ? 'datetime-local' : f.key.includes('date') ? 'date' : f.key.includes('email') ? 'email' : 'text'}
                         value={values[f.key] || ''}
                         onChange={e => handleChange(f.key, e.target.value)}
                         placeholder={f.label}

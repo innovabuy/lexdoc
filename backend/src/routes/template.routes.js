@@ -10,6 +10,10 @@ const storageService = require('../services/storage.service');
 const templateEngine = require('../services/template-engine.service');
 const { pmIdentityMissing } = require('../utils/legal-format');
 const logger = require('../config/logger');
+const { loadTemplateSource } = require('../services/template-source');
+const {
+  COMPUTED_AUDIENCE_KEYS, resolveAudience, audienceTimeMissing, persistAudienceChange,
+} = require('../services/audience.service');
 
 router.use(authenticate);
 router.use(enforceTenant);
@@ -21,9 +25,18 @@ router.use(enforceTenant);
 // "force" ne saute que les champs OPTIONNELS, jamais les requis. Le bypass historique
 // (additionalData:{} = truthy) est supprimé : la validation tourne TOUJOURS après merge.
 // ============================================================================
-function computeRequiredMissing(template, data) {
+function computeRequiredMissing(template, data, audienceDate = null) {
   const variables = Array.isArray(template.variables) ? template.variables : [];
-  const missing = templateEngine.findMissingFields(data, variables);
+  // DOC-FIX-1 D1-bis — la date en lettres et l'heure d'audience sont CALCULÉES depuis
+  // folder.dateAudience : on ne les demande jamais (seule « dossier.date_audience » se saisit).
+  const missing = templateEngine.findMissingFields(data, variables)
+    .filter((m) => !COMPUTED_AUDIENCE_KEYS.includes(m.key));
+  // Date connue SANS heure alors que le modèle imprime l'heure → on la redemande (date + heure).
+  const timeMissing = audienceTimeMissing(template, audienceDate);
+  if (timeMissing) {
+    const i = missing.findIndex((m) => m.key === timeMissing.key);
+    if (i >= 0) missing[i] = { ...missing[i], ...timeMissing }; else missing.push(timeMissing);
+  }
   const requiredMissing = missing.filter((m) => m.required);
 
   // Un acte qui vise une partie adverse (le template référence des variables
@@ -440,12 +453,17 @@ router.post('/generate', async (req, res, next) => {
       templateEngine.mergeAdditionalData(data, additionalData);
     }
 
+    // DOC-FIX-1 D1-bis — date d'audience : saisie du formulaire (heure de Paris) sinon dossier ;
+    // les 3 balises sont recalculées depuis cet instant (plus d'ISO brut imprimé).
+    const audience = resolveAudience(folder, additionalData);
+    if (audience.date) templateEngine.applyAudienceFields(data, audience.date);
+
     // 3. GO-LIVE-6 A1 — validation TOUJOURS appliquée (après merge de additionalData).
     //    Le bypass historique `if (!additionalData ...)` est supprimé : envoyer un
     //    additionalData vide/partiel ne saute plus le contrôle. Tant qu'un champ REQUIS
     //    manque, on renvoie missing_fields et on NE génère PAS (pas d'acte à trous).
     {
-      const { missing, requiredMissing } = computeRequiredMissing(template, data);
+      const { missing, requiredMissing } = computeRequiredMissing(template, data, audience.date);
       if (requiredMissing.length > 0) {
         logger.warn('Generation refusee : champs requis manquants', {
           templateId: template.id, folderId, missing: requiredMissing.map((m) => m.key),
@@ -459,35 +477,8 @@ router.post('/generate', async (req, res, next) => {
       }
     }
 
-    // 4. Load template .docx file
-    let templateBuffer;
-    if (template.sourceFileUrl) {
-      // Download from MinIO
-      try {
-        // sourceFileUrl format: objectKey or full URL
-        const objectKey = template.sourceFileUrl.startsWith('http')
-          ? template.sourceFileUrl.split('/').slice(-2).join('/')
-          : template.sourceFileUrl;
-
-        // Try direct download (templates may not be encrypted)
-        templateBuffer = await storageService.downloadFile(objectKey);
-      } catch (err) {
-        // GO-LIVE-1.E LOT 4 — le fallback local reste (résilience si MinIO tombe), mais il ne
-        // doit plus JAMAIS masquer une mauvaise config en silence : log ERROR bien visible.
-        logger.error('[TEMPLATE P0] Template absent de MinIO — fallback fichier local utilisé. À CORRIGER : uploader le template dans MinIO (sinon un déploiement propre ou une restauration de backup ne génère RIEN).', { objectKey, template: template.name, err: err.message });
-        // Fallback: try filesystem
-        const fs = require('fs');
-        const path = require('path');
-        const localPath = path.join(__dirname, '../../templates', template.sourceFileUrl);
-        if (fs.existsSync(localPath)) {
-          templateBuffer = fs.readFileSync(localPath);
-        } else {
-          throw new BadRequestError('Template source file not found');
-        }
-      }
-    } else {
-      throw new BadRequestError('Template has no source file (.docx)');
-    }
+    // 4. Load template .docx file — DOC-FIX-1 B4 : helper commun (fin du 500 TDZ « objectKey »)
+    const templateBuffer = await loadTemplateSource(template, { origin: 'generate' });
 
     // 5. Generate document
     templateEngine.enrichComputedFields(data);
@@ -538,6 +529,11 @@ router.post('/generate', async (req, res, next) => {
     });
 
     // 9. Timeline event
+    // DOC-FIX-1 D1-bis — document créé : la date d'audience saisie devient celle du dossier (tracée).
+    if (audience.fromInput) {
+      await persistAudienceChange(prisma, { folder, newDate: audience.date, userId: req.user.id, origin: 'generation' });
+    }
+
     await prisma.timelineEvent.create({
       data: {
         folderId,
@@ -626,12 +622,15 @@ router.post('/generate/force', async (req, res, next) => {
     if (additionalData) {
       templateEngine.mergeAdditionalData(data, additionalData);
     }
+    // DOC-FIX-1 D1-bis — même règle qu'en /generate
+    const audience = resolveAudience(folder, additionalData);
+    if (audience.date) templateEngine.applyAudienceFields(data, audience.date);
 
     // GO-LIVE-6 A1 — "force" ne saute QUE les champs optionnels. Un champ REQUIS
     // manquant (montant, date, partie adverse) bloque la génération, même en force :
     // aucun acte à trous ne doit être produit.
     {
-      const { missing, requiredMissing } = computeRequiredMissing(template, data);
+      const { missing, requiredMissing } = computeRequiredMissing(template, data, audience.date);
       if (requiredMissing.length > 0) {
         logger.warn('Generation FORCE refusee : champs requis manquants', {
           templateId: template.id, folderId, missing: requiredMissing.map((m) => m.key),
@@ -693,29 +692,8 @@ router.post('/generate/force', async (req, res, next) => {
       }
     }
 
-    // Load template file
-    let templateBuffer;
-    if (template.sourceFileUrl) {
-      try {
-        const objectKey = template.sourceFileUrl.startsWith('http')
-          ? template.sourceFileUrl.split('/').slice(-2).join('/')
-          : template.sourceFileUrl;
-        templateBuffer = await storageService.downloadFile(objectKey);
-      } catch (err) {
-        // GO-LIVE-1.E LOT 4 — fallback conservé mais LOUD (plus de fallback silencieux).
-        logger.error('[TEMPLATE P0] Template absent de MinIO — fallback fichier local (force). À CORRIGER : uploader le template dans MinIO.', { src: template.sourceFileUrl, template: template.name, err: err.message });
-        const fs = require('fs');
-        const path = require('path');
-        const localPath = path.join(__dirname, '../../templates', template.sourceFileUrl);
-        if (fs.existsSync(localPath)) {
-          templateBuffer = fs.readFileSync(localPath);
-        } else {
-          throw new BadRequestError('Template source file not found');
-        }
-      }
-    } else {
-      throw new BadRequestError('Template has no source file (.docx)');
-    }
+    // Load template file — DOC-FIX-1 B4 : helper commun
+    const templateBuffer = await loadTemplateSource(template, { origin: 'force' });
 
     // Generate
     templateEngine.enrichComputedFields(data);
@@ -758,6 +736,11 @@ router.post('/generate/force', async (req, res, next) => {
       where: { id: template.id },
       data: { usageCount: { increment: 1 } },
     });
+
+    // DOC-FIX-1 D1-bis — document créé : la date d'audience saisie devient celle du dossier (tracée).
+    if (audience.fromInput) {
+      await persistAudienceChange(prisma, { folder, newDate: audience.date, userId: req.user.id, origin: 'generation_force' });
+    }
 
     await prisma.timelineEvent.create({
       data: {

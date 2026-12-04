@@ -374,7 +374,7 @@ function StepInfos({ folderType, procedure, nature, infos, parties, selectedClie
 
   const addParty = () => {
     onUpdateParties([...parties, {
-      role: 'PARTIE_ADVERSE', type: 'PHYSIQUE', lastName: '', firstName: '', email: '', phone: '', address: '', avocat: null,
+      role: 'PARTIE_ADVERSE', type: 'PHYSIQUE', lastName: '', firstName: '', email: '', phone: '', address: '', postalCode: '', city: '', avocat: null,
       // GO-LIVE-1.B — personne morale (capital en euros dans le formulaire)
       company: '', formeSociale: '', capital: '', villeImmatriculation: '', numeroImmatriculation: '',
     }]);
@@ -478,8 +478,9 @@ function StepInfos({ folderType, procedure, nature, infos, parties, selectedClie
                 <input className="wz-input" value={infos.chambre} onChange={(e) => updateInfo('chambre', e.target.value)} placeholder="1ère chambre" />
               </div>
               <div className="wz-field">
-                <label className="wz-label">Date d'audience</label>
-                <input type="date" className="wz-input" value={infos.dateAudience} onChange={(e) => updateInfo('dateAudience', e.target.value)} />
+                {/* DOC-FIX-1 D1-bis — date ET heure (heure de Paris) */}
+                <label className="wz-label">Date et heure d'audience</label>
+                <input type="datetime-local" className="wz-input" value={infos.dateAudience} onChange={(e) => updateInfo('dateAudience', e.target.value)} />
               </div>
             </div>
 
@@ -579,6 +580,18 @@ function StepInfos({ folderType, procedure, nature, infos, parties, selectedClie
                     <div className="wz-field">
                       <label className="wz-label-sm">Adresse</label>
                       <input className="wz-input wz-input--sm" value={partie.address} onChange={(e) => updateParty(idx, 'address', e.target.value)} placeholder="Adresse" />
+                    </div>
+                  </div>
+
+                  {/* DOC-FIX-1 B2b — code postal et ville (imprimés dans la mise en demeure et l'assignation) */}
+                  <div className="wz-field-row">
+                    <div className="wz-field">
+                      <label className="wz-label-sm">Code postal</label>
+                      <input className="wz-input wz-input--sm" value={partie.postalCode || ''} onChange={(e) => updateParty(idx, 'postalCode', e.target.value)} placeholder="49000" inputMode="numeric" />
+                    </div>
+                    <div className="wz-field">
+                      <label className="wz-label-sm">Ville</label>
+                      <input className="wz-input wz-input--sm" value={partie.city || ''} onChange={(e) => updateParty(idx, 'city', e.target.value)} placeholder="Angers" />
                     </div>
                   </div>
 

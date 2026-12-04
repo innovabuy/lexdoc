@@ -217,7 +217,7 @@ model Client {
   lieuNaissance          String?
   departementNaissance   String?
   paysNaissance          String?
-  nationalite            String?   @default("Française")
+  nationalite            String?   @default("Fran\u00e7aise") // DOC-FIX-1 B3 — échappement ASCII \u00e7 VOLONTAIRE : le runtime Prisma 5.8 décode le schéma par atob() (Latin-1) et transformait un « ç » littéral en « Ã§ » (FranÃ§aise). Ne pas remplacer par le caractère.
   profession             String?
   secu                   String?   // N° sécurité sociale
 

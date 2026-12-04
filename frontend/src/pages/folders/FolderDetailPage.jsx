@@ -24,6 +24,7 @@ import DuplicateAlert from '../../components/templates/DuplicateAlert';
 import SignatureModal from '../../components/documents/SignatureModal';
 import RegisteredMailModal from '../../components/documents/RegisteredMailModal';
 import './FolderDetailPage.css';
+import { toDatetimeLocalParis, formatAudienceParis } from '../../utils/audience';
 
 // GO-LIVE-6 mineur — libellé lisible pour la valeur brute d'enum (« refere » → « Référé »).
 const NATURE_LABELS = {
@@ -248,12 +249,15 @@ export default function FolderDetailPage() {
 
   const handleInlineEdit = async (field) => {
     if (editValue === folder[field]) { setEditField(null); return; }
+    // DOC-FIX-1 D1-bis — date d'audience : comparée/affichée en heure de Paris, valeur relue depuis le serveur.
+    if (field === 'dateAudience' && editValue === toDatetimeLocalParis(folder.dateAudience)) { setEditField(null); return; }
     try {
-      await updateFolder(id, { [field]: editValue });
-      setFolder(f => ({ ...f, [field]: editValue }));
-      success('Modifie');
+      const saved = await updateFolder(id, { [field]: editValue });
+      const value = field === 'dateAudience' ? (saved?.dateAudience ?? null) : editValue;
+      setFolder(f => ({ ...f, [field]: value }));
+      success('Modifié');
     } catch (e) {
-      showError('Erreur de mise a jour');
+      showError(e.response?.data?.message || e.response?.data?.error?.message || 'Erreur de mise à jour');
     }
     setEditField(null);
   };
@@ -745,10 +749,10 @@ function TabIcon({ name }) {
 function InfoTab({ folder, editField, editValue, setEditField, setEditValue, handleInlineEdit }) {
   const startEdit = (field, val) => {
     setEditField(field);
-    setEditValue(val || '');
+    setEditValue(field === 'dateAudience' ? toDatetimeLocalParis(val) : (val || ''));
   };
 
-  const renderField = (label, field, value) => (
+  const renderField = (label, field, value, display) => (
     <div className="fdp-info-field">
       <span className="fdp-info-label">{label}</span>
       {editField === field ? (
@@ -765,7 +769,7 @@ function InfoTab({ folder, editField, editValue, setEditField, setEditValue, han
             />
           ) : (
             <input
-              type={field.includes('date') || field.includes('Date') ? 'date' : 'text'}
+              type={field === 'dateAudience' ? 'datetime-local' : field.includes('date') || field.includes('Date') ? 'date' : 'text'}
               value={editValue}
               onChange={(e) => setEditValue(e.target.value)}
               onBlur={() => handleInlineEdit(field)}
@@ -784,7 +788,7 @@ function InfoTab({ folder, editField, editValue, setEditField, setEditValue, han
           onClick={() => startEdit(field, value)}
           title="Cliquer pour modifier"
         >
-          {value || <span className="fdp-placeholder">Cliquer pour ajouter</span>}
+          {(display !== undefined ? display : value) || <span className="fdp-placeholder">Cliquer pour ajouter</span>}
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="fdp-edit-icon">
             <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/>
           </svg>
@@ -835,10 +839,8 @@ function InfoTab({ folder, editField, editValue, setEditField, setEditValue, han
             {renderField('Juridiction', 'juridiction', folder.juridiction)}
             {renderField('N. RG', 'numeroRG', folder.numeroRG)}
             {renderField('Chambre', 'chambre', folder.chambre)}
-            <div className="fdp-info-field">
-              <span className="fdp-info-label">Date audience</span>
-              <span className="fdp-info-value">{formatDate(folder.dateAudience)}</span>
-            </div>
+            {/* DOC-FIX-1 D1-bis — date ET heure d'audience modifiables (heure de Paris), tracées en chronologie */}
+            {renderField("Date et heure d'audience", 'dateAudience', folder.dateAudience, formatAudienceParis(folder.dateAudience))}
           </div>
         </div>
       )}

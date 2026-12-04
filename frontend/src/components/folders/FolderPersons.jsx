@@ -54,6 +54,8 @@ export default function FolderPersons({ folderId }) {
     email: '',
     phone: '',
     address: '',
+    postalCode: '', // DOC-FIX-1 B2b
+    city: '',
     notes: '',
     // GO-LIVE-1.B — identité personne morale (capital saisi en EUROS)
     formeSociale: '',
@@ -97,6 +99,8 @@ export default function FolderPersons({ folderId }) {
         email: person.email || '',
         phone: person.phone || '',
         address: person.address || '',
+        postalCode: person.postalCode || '', // DOC-FIX-1 B2b
+        city: person.city || '',
         notes: person.notes || '',
         // GO-LIVE-1.B — capital stocké en centimes → affiché en euros
         formeSociale: person.formeSociale || '',
@@ -497,8 +501,33 @@ export default function FolderPersons({ folderId }) {
                   value={form.address}
                   onChange={(e) => setForm({ ...form, address: e.target.value })}
                   className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
-                  placeholder="Adresse complète"
+                  placeholder="Numéro et rue"
                 />
+              </div>
+
+              {/* DOC-FIX-1 B2b — code postal et ville (imprimés dans la mise en demeure et l'assignation) */}
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Code postal</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={form.postalCode}
+                    onChange={(e) => setForm({ ...form, postalCode: e.target.value })}
+                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
+                    placeholder="49000"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Ville</label>
+                  <input
+                    type="text"
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
+                    placeholder="Angers"
+                  />
+                </div>
               </div>
 
               {/* Notes */}

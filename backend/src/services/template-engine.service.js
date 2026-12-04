@@ -12,6 +12,10 @@ const {
   numberToFrenchWords,
   frenchDateInWords,
   frenchHourInWords,
+  formatDateFr,
+  formatDateLongFr,
+  yearParis,
+  formatAdresse,
 } = require('../utils/legal-format');
 
 /**
@@ -72,8 +76,8 @@ async function collectData(folderId, tenantId) {
   }
 
   // Build full address for client
-  const clientAddress = [client.address, client.addressLine2, client.postalCode, client.city]
-    .filter(Boolean).join(', ');
+  // DOC-FIX-1 B2a — « rue, CP Ville » (l'ancien join mettait une virgule entre CP et ville : « 45000, Orléans »)
+  const clientAddress = formatAdresse(client);
 
   const [avocatLegalInfo, logoBuffer] = await Promise.all([
     prisma.avocatLegalInfo.findUnique({ where: { tenantId } }).catch(() => null),
@@ -125,7 +129,7 @@ async function collectData(folderId, tenantId) {
       email: client.email || '',
       telephone: client.phone || client.mobile || '',
       nationalite: client.nationalite || '',
-      date_naissance: client.birthDate ? new Date(client.birthDate).toLocaleDateString('fr-FR') : '',
+      date_naissance: formatDateFr(client.birthDate), // DOC-FIX-1 B1 — heure de Paris
       lieu_naissance: client.lieuNaissance || '',
       profession: client.profession || '',
       secu: client.secu || '',
@@ -151,14 +155,14 @@ async function collectData(folderId, tenantId) {
     dossier: {
       titre: folder.title || '',
       reference: folder.reference || '',
-      date_ouverture: folder.openedAt ? new Date(folder.openedAt).toLocaleDateString('fr-FR') : '',
+      date_ouverture: formatDateFr(folder.openedAt),
       type: folder.type || '',
       nature: folder.nature || '',
       juridiction: folder.juridiction || '',
       rg: folder.numeroRG || '',
       chambre: folder.chambre || '',
-      date_audience: folder.dateAudience ? new Date(folder.dateAudience).toLocaleDateString('fr-FR') : '',
-      date_echeance: folder.dateEcheance ? new Date(folder.dateEcheance).toLocaleDateString('fr-FR') : '',
+      date_audience: formatDateFr(folder.dateAudience), // recalculé par applyAudienceFields (jj/mm/aaaa, TRANSITOIRE → DOC-FIX-3)
+      date_echeance: formatDateFr(folder.dateEcheance),
     },
     parties_adverses: partiesAdverses,
     co_debiteurs: coDebiteurs,
@@ -169,7 +173,7 @@ async function collectData(folderId, tenantId) {
       cabinet: postulant.cabinet || '',
       barreau: postulant.barreau || '',
       email: postulant.email || '',
-      adresse: postulant.address || '',
+      adresse: formatAdresse(postulant), // DOC-FIX-1 B2a
     },
     societe: {
       nom: client.type === 'COMPANY' ? (client.companyName || '') : '',
@@ -179,14 +183,11 @@ async function collectData(folderId, tenantId) {
       siege: client.siege || '',
       rcs: client.rcs || '',
     },
-    date: new Date().toLocaleDateString('fr-FR'),
-    date_jour_long: (() => {
-      const d = new Date();
-      const mois = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
-      return `${d.getDate()} ${mois[d.getMonth()]} ${d.getFullYear()}`;
-    })(),
-    date_annee: String(new Date().getFullYear()),
-    date_annee_lettres: numberToFrenchWords(new Date().getFullYear()),
+    // DOC-FIX-1 B1 — date du jour en heure de Paris (entre 00:00 et 01:00/02:00 Paris, l'UTC donnait la veille)
+    date: formatDateFr(new Date()),
+    date_jour_long: formatDateLongFr(new Date()), // « 1er décembre 2026 », avec accents
+    date_annee: String(yearParis(new Date())),
+    date_annee_lettres: numberToFrenchWords(yearParis(new Date())),
   };
 
   // Mission B : champs Tenant ajoutés (Stage 2.2) + section mediateur + alias date
@@ -224,9 +225,8 @@ async function collectData(folderId, tenantId) {
   if (data.dossier.greffe_de == null) data.dossier.greffe_de = '';
 
   // GO-LIVE-1.B — audience en toutes lettres + heure, dérivées de folder.dateAudience (DateTime).
-  const dateAudience = folder.dateAudience ? new Date(folder.dateAudience) : null;
-  data.dossier.date_audience_lettres = dateAudience ? frenchDateInWords(dateAudience) : '';
-  data.dossier.heure_audience = dateAudience ? frenchHourInWords(dateAudience) : '';
+  // DOC-FIX-1 D1-bis — folder.dateAudience est la SEULE source ; les 3 balises sont dérivées ensemble.
+  applyAudienceFields(data, folder.dateAudience);
 
   // GO-LIVE-1.B — champs assignation peuplés ponctuellement via additionalData (pattern ref_interne/greffe).
   if (data.dossier.tribunal_ville == null) data.dossier.tribunal_ville = '';
@@ -242,12 +242,27 @@ async function collectData(folderId, tenantId) {
 }
 
 /**
+ * DOC-FIX-1 D1-bis — Dérive les 3 balises d'audience d'UN SEUL instant (folder.dateAudience) :
+ *  - dossier.date_audience         : « jj/mm/aaaa » heure de Paris (TRANSITOIRE, toutes lettres en DOC-FIX-3)
+ *  - dossier.date_audience_lettres : « le quinze février deux mille vingt-sept »
+ *  - dossier.heure_audience        : « neuf heures trente » ; '' pour une date sans heure (isDateOnly)
+ * Écrase toute valeur brute venue d'additionalData (fin de l'ISO « 2027-02-15 » imprimé tel quel).
+ */
+function applyAudienceFields(data, date) {
+  if (!data.dossier) data.dossier = {};
+  data.dossier.date_audience = formatDateFr(date);
+  data.dossier.date_audience_lettres = frenchDateInWords(date);
+  data.dossier.heure_audience = frenchHourInWords(date);
+  return data;
+}
+
+/**
  * Collect basic cabinet/avocat/date data without requiring a folderId.
  * Used by the Builder pipeline when no folder is specified.
  */
 async function collectBasicData(tenantId, userId) {
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
-  if (!tenant) return { date: new Date().toLocaleDateString('fr-FR') };
+  if (!tenant) return { date: formatDateFr(new Date()) };
 
   let user = null;
   if (userId) {
@@ -294,14 +309,11 @@ async function collectBasicData(tenantId, userId) {
       telephone: tenant.phone || '',
       fax: '',
     },
-    date: new Date().toLocaleDateString('fr-FR'),
-    date_jour_long: (() => {
-      const d = new Date();
-      const mois = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
-      return `${d.getDate()} ${mois[d.getMonth()]} ${d.getFullYear()}`;
-    })(),
-    date_annee: String(new Date().getFullYear()),
-    date_annee_lettres: numberToFrenchWords(new Date().getFullYear()),
+    // DOC-FIX-1 B1 — date du jour en heure de Paris (entre 00:00 et 01:00/02:00 Paris, l'UTC donnait la veille)
+    date: formatDateFr(new Date()),
+    date_jour_long: formatDateLongFr(new Date()), // « 1er décembre 2026 », avec accents
+    date_annee: String(yearParis(new Date())),
+    date_annee_lettres: numberToFrenchWords(yearParis(new Date())),
   };
 }
 
@@ -761,4 +773,5 @@ module.exports = {
   numberToFrenchWords,
   frenchDateInWords,
   frenchHourInWords,
+  applyAudienceFields,
 };

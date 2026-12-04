@@ -125,9 +125,11 @@ describe('GO-LIVE-1.B — adversaire personne morale', () => {
     });
 
     it('heure d’audience en toutes lettres', () => {
-      expect(frenchHourInWords(new Date(2026, 6, 12, 14, 30))).toBe('quatorze heures trente');
-      expect(frenchHourInWords(new Date(2026, 6, 12, 10, 0))).toBe('dix heures');
-      expect(frenchHourInWords(new Date(2026, 6, 12, 1, 0))).toBe('une heure');
+      // DOC-FIX-1 B1 — ces assertions construisaient la date dans le fuseau du PROCESSUS (UTC) et
+      // figeaient donc le bug (heure UTC imprimée). Désormais : instants explicites, heure de PARIS (été = UTC+2).
+      expect(frenchHourInWords(new Date('2026-07-12T12:30:00Z'))).toBe('quatorze heures trente');
+      expect(frenchHourInWords(new Date('2026-07-12T08:00:00Z'))).toBe('dix heures');
+      expect(frenchHourInWords(new Date('2026-07-11T23:00:00Z'))).toBe('une heure');
     });
 
     it('date invalide → chaîne vide', () => {

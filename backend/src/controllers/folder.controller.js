@@ -2,6 +2,7 @@ const prisma = require('../config/database');
 const { successResponse, paginatedResponse } = require('../utils/response');
 const { NotFoundError, BadRequestError } = require('../utils/errors');
 const { parsePaginationParams, omitSensitiveFields } = require('../utils/helpers');
+const { parseAudienceOr400, persistAudienceChange } = require('../services/audience.service');
 const logger = require('../config/logger');
 const timeline = require('../services/timeline.service');
 
@@ -311,7 +312,10 @@ const create = async (req, res, next) => {
 const update = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { title, description, type, status, color, parentId, metadataCession, archivedAt, closedAt } = req.body;
+    // DOC-FIX-1 D5 / D1-bis — LISTE BLANCHE explicite : juridiction, numeroRG, chambre et dateAudience
+    // ajoutés UN PAR UN (aucune affectation de masse, aucun spread de req.body). Tout autre champ est ignoré.
+    const { title, description, type, status, color, parentId, metadataCession, archivedAt, closedAt,
+      juridiction, numeroRG, chambre, dateAudience } = req.body;
 
     const folder = await prisma.folder.findFirst({
       where: { id, tenantId: req.tenant.id },
@@ -340,6 +344,11 @@ const update = async (req, res, next) => {
       }
     }
 
+    // DOC-FIX-1 D1-bis — dateAudience interprétée en heure de Paris (« AAAA-MM-JJTHH:mm » du
+    // datetime-local) ; '' / null = effacement. Saisie invalide ou heure inexistante → 400.
+    const newAudience = dateAudience !== undefined ? parseAudienceOr400(dateAudience) : undefined;
+    const optStr = (v) => (v === undefined ? undefined : (v === null || String(v).trim() === '' ? null : String(v).trim()));
+
     const updated = await prisma.folder.update({
       where: { id },
       data: {
@@ -352,6 +361,9 @@ const update = async (req, res, next) => {
         metadataCession: metadataCession !== undefined ? metadataCession : undefined,
         archivedAt: archivedAt !== undefined ? (archivedAt ? new Date(archivedAt) : null) : undefined,
         closedAt: closedAt !== undefined ? (closedAt ? new Date(closedAt) : null) : undefined,
+        juridiction: optStr(juridiction),
+        numeroRG: optStr(numeroRG),
+        chambre: optStr(chambre),
       },
       include: {
         client: { select: { id: true, companyName: true, firstName: true, lastName: true } },
@@ -368,9 +380,16 @@ const update = async (req, res, next) => {
         tenantId: req.tenant.id,
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.get('user-agent'),
-        changes: { title, description, type, status, color, parentId },
+        changes: { title, description, type, status, color, parentId, juridiction, numeroRG, chambre, dateAudience },
       },
     });
+
+    // DOC-FIX-1 D1-bis — dateAudience passe par persistAudienceChange (mise à jour + chronologie
+    // ancienne/nouvelle valeur, utilisateur, date, origine « fiche ») ; rien si inchangée.
+    if (newAudience !== undefined) {
+      await persistAudienceChange(prisma, { folder, newDate: newAudience, userId: req.user.id, origin: 'fiche' });
+      updated.dateAudience = newAudience;
+    }
 
     return successResponse(res, omitSensitiveFields(updated), 'Folder updated');
   } catch (error) {
@@ -766,7 +785,8 @@ const createWizard = async (req, res, next) => {
           juridiction: infos.juridiction || null,
           numeroRG: infos.numeroRG || null,
           chambre: infos.chambre || null,
-          dateAudience: infos.dateAudience ? new Date(infos.dateAudience) : null,
+          // DOC-FIX-1 D1-bis — « AAAA-MM-JJTHH:mm » (datetime-local) = heure de Paris ; date seule = sans heure
+          dateAudience: infos.dateAudience ? parseAudienceOr400(infos.dateAudience) : null,
           dateEcheance: infos.dateEcheance ? new Date(infos.dateEcheance) : null,
           openedAt: infos.dateOuverture ? new Date(infos.dateOuverture) : new Date(),
         },
@@ -830,6 +850,9 @@ const createWizard = async (req, res, next) => {
               email: partie.email || null,
               phone: partie.phone || null,
               address: partie.address || null,
+              // DOC-FIX-1 B2b — code postal et ville étaient perdus à la création
+              postalCode: partie.postalCode ? String(partie.postalCode).trim() || null : null,
+              city: partie.city ? String(partie.city).trim() || null : null,
               cabinet: partie.cabinet || null,
               barreau: partie.barreau || null,
               // Champs PM uniquement si MORALE
