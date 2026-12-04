@@ -2,7 +2,7 @@
  * DOC-FIX-1 D1-bis — Date d'audience : folder.dateAudience est la SEULE source de vérité.
  *
  * Elle peut être saisie à trois endroits — wizard de création, fiche du dossier (PUT /folders/:id),
- * formulaire de génération (/templates/generate et /generate/force, clé additionalData
+ * formulaire de génération (/templates/generate, clé additionalData
  * « dossier.date_audience ») — et, dans tous les cas, elle est interprétée en heure de Paris
  * (parseAudienceParis) puis ENREGISTRÉE sur le dossier. Toute modification est tracée par un
  * événement de chronologie (ancienne valeur, nouvelle valeur, utilisateur, date, origine).
@@ -16,7 +16,6 @@ const COMPUTED_AUDIENCE_KEYS = ['dossier.date_audience_lettres', 'dossier.heure_
 
 const ORIGINES = {
   generation: 'génération de document',
-  generation_force: 'génération de document (forcée)',
   fiche: 'fiche du dossier',
   wizard: 'création du dossier',
 };

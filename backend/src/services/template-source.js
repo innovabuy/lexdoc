@@ -1,6 +1,6 @@
 /**
- * DOC-FIX-1 B4 — Chargement du fichier source (.docx) d'un modèle, COMMUN à /templates/generate
- * et /templates/generate/force (les deux blocs étaient dupliqués ; dans /generate, le `catch`
+ * DOC-FIX-1 B4 — Chargement du fichier source (.docx) d'un modèle pour /templates/generate
+ * (/templates/generate/force, qui l'utilisait aussi, est supprimée depuis DOC-FIX-4 ; les deux blocs étaient dupliqués ; dans /generate, le `catch`
  * référençait le `const objectKey` déclaré plus loin dans la route → ReferenceError (TDZ) → 500
  * pour tout modèle absent de MinIO, c.-à-d. les 50 modèles génériques).
  *
